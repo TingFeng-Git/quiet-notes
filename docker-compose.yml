@@ -1,0 +1,16 @@
+services:
+  quiet-notes:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NOTES_PASSWORD: ${NOTES_PASSWORD:-quietnotes}
+      VAULT_PATH: /data/notes
+    volumes:
+      - ./vault:/data/notes
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

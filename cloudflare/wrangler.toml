@@ -1,0 +1,33 @@
+# Quiet Web Notes — Cloudflare Workers deployment
+# Deploy from the repository root: npx wrangler deploy -c cloudflare/wrangler.toml
+name = "quiet-web-notes"
+# Paths are resolved relative to this file (wrangler 4.x), so the entry is
+# "worker.ts" here, not "cloudflare/worker.ts" — the latter resolves to
+# cloudflare/cloudflare/worker.ts and fails to deploy.
+main = "worker.ts"
+compatibility_date = "2026-12-03"
+# workers_dev = true   # deploy to https://quiet-web-notes.<subdomain>.workers.dev
+
+# Static assets built by `npm run build`. Requires a wrangler version that
+# supports the [assets] binding (wrangler 4.x does). If your version rejects
+# this block, remove it and worker.ts will serve a short setup page instead.
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+
+# R2 bucket — create it first with:
+#   npx wrangler r2 bucket create quiet-web-notes
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "quiet-web-notes"
+
+# The password itself must NOT be in this file. Use the Node server's name:
+#   npx wrangler secret put NOTES_PASSWORD
+# (NOTE_PASSWORD / AUTH_SECRET are also accepted as aliases.)
+[vars]
+API_VERSION = "1"
+
+# Free tier (verified 2026-12, see docs/DESIGN.md):
+#   Workers: 100k requests/day, 10ms CPU per request, static asset requests free.
+#   R2: 10 GB-month/month, 1M class-A (write) ops/month, 10M class-B (read)
+#       ops/month, zero egress fees. Manual saves stay far below these limits.
