@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ArrowLeft, ChevronRight, FileText, Folder, FolderPlus, Plus, SortAsc, SortDesc, Trash2 } from 'lucide-react'
+import { ArrowLeft, ChevronRight, FileText, FolderPlus, Plus, SortAsc, SortDesc } from 'lucide-react'
 import { parentPath, titleFromPath } from '@shared/paths'
 import type { Entry } from '@shared/types'
 import type { NoteRecord } from '../lib/db'
@@ -15,7 +15,6 @@ interface Props {
   onSort(sort: 'name' | 'mtime'): void
   onOpenNote(path: string): void
   onOpenFolder(path: string): void
-  onDeleteFolder(path: string): void
   onCreateNote(): void
   onCreateFolder(): void
   onBack(): void
@@ -23,13 +22,11 @@ interface Props {
 
 interface Item {
   path: string
-  kind: 'note' | 'folder'
   title: string
   mtime: number
   summary: string
   dirty: boolean
   pending: boolean
-  count: number
 }
 
 function EmptyState({ onCreateNote, onCreateFolder }: { onCreateNote(): void; onCreateFolder(): void }) {
@@ -57,28 +54,21 @@ function EmptyState({ onCreateNote, onCreateFolder }: { onCreateNote(): void; on
 }
 
 export function NoteList(props: Props) {
-  const { entries, notes, folder, selectedPath, sort, loading, onSort, onOpenNote, onOpenFolder, onDeleteFolder, onCreateNote, onCreateFolder, onBack } = props
+  const { entries, notes, folder, selectedPath, sort, loading, onSort, onOpenNote, onOpenFolder, onCreateNote, onCreateFolder, onBack } = props
 
   const items = useMemo<Item[]>(() => {
-    const visible = entries.filter((e) => !e.path.startsWith('.') && parentPath(e.path) === folder)
+    // Folders live in the sidebar tree; this list is notes only.
+    const visible = entries.filter((e) => e.kind === 'note' && !e.path.startsWith('.') && parentPath(e.path) === folder)
     const map = new Map<string, Item>()
     const noteByPath = new Map(notes.map((n) => [n.path, n]))
 
     for (const e of visible) {
-      if (e.kind === 'folder') {
-        map.set(e.path, {
-          path: e.path, kind: 'folder', title: e.path.split('/').pop() || e.path,
-          mtime: e.mtime, summary: '', dirty: false, pending: false,
-          count: entries.filter((x) => x.kind === 'note' && x.path.startsWith(`${e.path}/`)).length,
-        })
-      } else {
-        const local = noteByPath.get(e.path)
-        map.set(e.path, {
-          path: e.path, kind: 'note', title: titleFromPath(e.path), mtime: e.mtime,
-          summary: excerpt(local?.content || '', 110, titleFromPath(e.path)),
-          dirty: !!local?.dirty, pending: !!local?.pending, count: 0,
-        })
-      }
+      const local = noteByPath.get(e.path)
+      map.set(e.path, {
+        path: e.path, title: titleFromPath(e.path), mtime: e.mtime,
+        summary: excerpt(local?.content || '', 110, titleFromPath(e.path)),
+        dirty: !!local?.dirty, pending: !!local?.pending,
+      })
     }
     // Notes created locally but not synced yet still appear in their folder.
     for (const n of notes) {
@@ -86,14 +76,13 @@ export function NoteList(props: Props) {
       const entry = entries.find((e) => e.path === n.path)
       if (entry) continue
       map.set(n.path, {
-        path: n.path, kind: 'note', title: titleFromPath(n.path), mtime: n.mtime,
-        summary: excerpt(n.content, 110, titleFromPath(n.path)), dirty: !!n.dirty, pending: !!n.pending, count: 0,
+        path: n.path, title: titleFromPath(n.path), mtime: n.mtime,
+        summary: excerpt(n.content, 110, titleFromPath(n.path)), dirty: !!n.dirty, pending: !!n.pending,
       })
     }
 
     const list = [...map.values()]
     list.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
       if (sort === 'name') return a.title.localeCompare(b.title, 'zh-CN')
       return b.mtime - a.mtime
     })
@@ -151,34 +140,21 @@ export function NoteList(props: Props) {
         ) : (
           <div className="card-grid">
             {items.map((item) => (
-              <div className="note-card-wrap" key={item.path}>
-                <button
-                  className={`note-card ${item.kind === 'folder' ? 'folder-card' : ''} ${selectedPath === item.path ? 'selected' : ''}`}
-                  onClick={() => item.kind === 'folder' ? onOpenFolder(item.path) : onOpenNote(item.path)}
-                >
-                  <span className="card-top">
-                    {item.kind === 'folder' ? <Folder size={18} strokeWidth={1.5} /> : <FileText size={17} strokeWidth={1.5} />}
-                  </span>
-                  <span className="card-body">
-                    <span className="card-title">{item.title}</span>
-                    <span className="card-summary">{item.kind === 'folder' ? `${item.count} 篇笔记` : item.summary}</span>
-                  </span>
-                  <span className="card-foot">
-                    {(item.dirty || item.pending) && <span className={`card-dot ${item.pending ? 'pending' : ''}`} />}
-                    {formatTime(item.mtime) || (item.kind === 'folder' ? '文件夹' : '')}
-                  </span>
-                </button>
-                {item.kind === 'folder' && (
-                  <button
-                    className="card-delete"
-                    title="移到回收站"
-                    aria-label="移到回收站"
-                    onClick={() => onDeleteFolder(item.path)}
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                )}
-              </div>
+              <button
+                key={item.path}
+                className={`note-card ${selectedPath === item.path ? 'selected' : ''}`}
+                onClick={() => onOpenNote(item.path)}
+              >
+                <span className="card-top"><FileText size={17} strokeWidth={1.5} /></span>
+                <span className="card-body">
+                  <span className="card-title">{item.title}</span>
+                  <span className="card-summary">{item.summary}</span>
+                </span>
+                <span className="card-foot">
+                  {(item.dirty || item.pending) && <span className={`card-dot ${item.pending ? 'pending' : ''}`} />}
+                  {formatTime(item.mtime)}
+                </span>
+              </button>
             ))}
           </div>
         )}

@@ -846,7 +846,6 @@ export default function App() {
               onSort={setSort}
               onOpenNote={selectNote}
               onOpenFolder={selectFolder}
-              onDeleteFolder={(p) => void deleteFolder(p)}
               onCreateNote={() => openCreate('note')}
               onCreateFolder={() => openCreate('folder')}
               onBack={() => selectFolder(parentPath(folder))}
