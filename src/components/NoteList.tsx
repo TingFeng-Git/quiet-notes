@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ArrowLeft, ChevronRight, FileText, Folder, FolderPlus, Plus, SortAsc, SortDesc } from 'lucide-react'
+import { ArrowLeft, ChevronRight, FileText, Folder, FolderPlus, Plus, SortAsc, SortDesc, Trash2 } from 'lucide-react'
 import { parentPath, titleFromPath } from '@shared/paths'
 import type { Entry } from '@shared/types'
 import type { NoteRecord } from '../lib/db'
@@ -15,6 +15,7 @@ interface Props {
   onSort(sort: 'name' | 'mtime'): void
   onOpenNote(path: string): void
   onOpenFolder(path: string): void
+  onDeleteFolder(path: string): void
   onCreateNote(): void
   onCreateFolder(): void
   onBack(): void
@@ -56,7 +57,7 @@ function EmptyState({ onCreateNote, onCreateFolder }: { onCreateNote(): void; on
 }
 
 export function NoteList(props: Props) {
-  const { entries, notes, folder, selectedPath, sort, loading, onSort, onOpenNote, onOpenFolder, onCreateNote, onCreateFolder, onBack } = props
+  const { entries, notes, folder, selectedPath, sort, loading, onSort, onOpenNote, onOpenFolder, onDeleteFolder, onCreateNote, onCreateFolder, onBack } = props
 
   const items = useMemo<Item[]>(() => {
     const visible = entries.filter((e) => !e.path.startsWith('.') && parentPath(e.path) === folder)
@@ -150,23 +151,34 @@ export function NoteList(props: Props) {
         ) : (
           <div className="card-grid">
             {items.map((item) => (
-              <button
-                key={item.path}
-                className={`note-card ${item.kind === 'folder' ? 'folder-card' : ''} ${selectedPath === item.path ? 'selected' : ''}`}
-                onClick={() => item.kind === 'folder' ? onOpenFolder(item.path) : onOpenNote(item.path)}
-              >
-                <span className="card-top">
-                  {item.kind === 'folder' ? <Folder size={18} strokeWidth={1.5} /> : <FileText size={17} strokeWidth={1.5} />}
-                </span>
-                <span className="card-body">
-                  <span className="card-title">{item.title}</span>
-                  <span className="card-summary">{item.kind === 'folder' ? `${item.count} 篇笔记` : item.summary}</span>
-                </span>
-                <span className="card-foot">
-                  {(item.dirty || item.pending) && <span className={`card-dot ${item.pending ? 'pending' : ''}`} />}
-                  {formatTime(item.mtime) || (item.kind === 'folder' ? '文件夹' : '')}
-                </span>
-              </button>
+              <div className="note-card-wrap" key={item.path}>
+                <button
+                  className={`note-card ${item.kind === 'folder' ? 'folder-card' : ''} ${selectedPath === item.path ? 'selected' : ''}`}
+                  onClick={() => item.kind === 'folder' ? onOpenFolder(item.path) : onOpenNote(item.path)}
+                >
+                  <span className="card-top">
+                    {item.kind === 'folder' ? <Folder size={18} strokeWidth={1.5} /> : <FileText size={17} strokeWidth={1.5} />}
+                  </span>
+                  <span className="card-body">
+                    <span className="card-title">{item.title}</span>
+                    <span className="card-summary">{item.kind === 'folder' ? `${item.count} 篇笔记` : item.summary}</span>
+                  </span>
+                  <span className="card-foot">
+                    {(item.dirty || item.pending) && <span className={`card-dot ${item.pending ? 'pending' : ''}`} />}
+                    {formatTime(item.mtime) || (item.kind === 'folder' ? '文件夹' : '')}
+                  </span>
+                </button>
+                {item.kind === 'folder' && (
+                  <button
+                    className="card-delete"
+                    title="移到回收站"
+                    aria-label="移到回收站"
+                    onClick={() => onDeleteFolder(item.path)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         )}

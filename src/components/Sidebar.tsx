@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Download,
   FileText,
+  Files,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -29,6 +30,7 @@ interface Props {
   onSelectFolder(path: string): void
   onSelectNote(path: string): void
   onDeleteNote(path: string): void
+  onDeleteFolder(path: string): void
   onCreate(kind: 'note' | 'folder'): void
   onSearch(): void
   onTrash(): void
@@ -62,6 +64,7 @@ function FolderBranch({
   onSelectFolder,
   onSelectNote,
   onDeleteNote,
+  onDeleteFolder,
 }: {
   node: TreeNode
   depth: number
@@ -72,24 +75,40 @@ function FolderBranch({
   onSelectFolder(path: string): void
   onSelectNote(path: string): void
   onDeleteNote(path: string): void
+  onDeleteFolder(path: string): void
 }) {
   const open = expanded.has(node.path)
   const hasChildren = node.children.length > 0 || node.notes.length > 0
+  const isVirtual = node.path === ''
   return (
     <div className="tree-branch">
-      <button
-        className={`tree-row ${folder === node.path && !selectedPath ? 'active' : ''}`}
-        style={{ paddingLeft: 10 + depth * 14 }}
-        onClick={() => onSelectFolder(node.path)}
-        title={node.path || '全部笔记'}
-      >
-        <span className="tree-caret" onClick={(e) => { e.stopPropagation(); if (hasChildren) toggle(node.path) }}>
-          {hasChildren ? <ChevronRight size={13} className={open ? 'rotated' : ''} /> : null}
-        </span>
-        {open ? <FolderOpen size={16} strokeWidth={1.6} /> : <Folder size={16} strokeWidth={1.6} />}
-        <span className="tree-name">{node.name}</span>
-        <span className="tree-count">{node.notes.length + node.children.length}</span>
-      </button>
+      <div className={`tree-row ${folder === node.path && !selectedPath ? 'active' : ''} ${isVirtual ? 'virtual' : ''}`}>
+        <button
+          className={`tree-row-main ${isVirtual ? 'no-delete' : ''}`}
+          style={{ paddingLeft: 10 + depth * 14 }}
+          onClick={() => onSelectFolder(node.path)}
+          title={node.path || '全部笔记'}
+        >
+          <span className="tree-caret" onClick={(e) => { e.stopPropagation(); if (hasChildren) toggle(node.path) }}>
+            {hasChildren ? <ChevronRight size={13} className={open ? 'rotated' : ''} /> : null}
+          </span>
+          {isVirtual
+            ? <Files size={16} strokeWidth={1.6} />
+            : open ? <FolderOpen size={16} strokeWidth={1.6} /> : <Folder size={16} strokeWidth={1.6} />}
+          <span className="tree-name">{node.name}</span>
+          {!isVirtual && <span className="tree-count">{node.notes.length + node.children.length}</span>}
+        </button>
+        {!isVirtual && (
+          <button
+            className="tree-delete"
+            title="移到回收站"
+            aria-label="移到回收站"
+            onClick={(e) => { e.stopPropagation(); onDeleteFolder(node.path) }}
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
+      </div>
       {open && (
         <div>
           {node.children.map((child) => (
@@ -104,6 +123,7 @@ function FolderBranch({
               onSelectFolder={onSelectFolder}
               onSelectNote={onSelectNote}
               onDeleteNote={onDeleteNote}
+              onDeleteFolder={onDeleteFolder}
             />
           ))}
           {node.notes.map((note) => (
@@ -139,9 +159,11 @@ function FolderBranch({
 export function Sidebar(props: Props) {
   const {
     entries, folder, selectedPath, trashOpen, theme, mode, dirtyCount, pendingCount,
-    onSelectFolder, onSelectNote, onDeleteNote, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose,
+    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose,
   } = props
   const tree = useMemo(() => buildTree(entries), [entries])
+  const virtualRoot = tree.find((node) => node.path === '')
+  const folders = tree.filter((node) => node.path !== '')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(withAncestors(folder)))
 
   useEffect(() => {
@@ -182,10 +204,27 @@ export function Sidebar(props: Props) {
         </button>
       </div>
 
+      {virtualRoot && (
+        <nav className="tree root-tree" aria-label="根目录笔记">
+          <FolderBranch
+            node={virtualRoot}
+            depth={0}
+            folder={folder}
+            selectedPath={selectedPath}
+            expanded={expanded}
+            toggle={toggle}
+            onSelectFolder={onSelectFolder}
+            onSelectNote={onSelectNote}
+            onDeleteNote={onDeleteNote}
+            onDeleteFolder={onDeleteFolder}
+          />
+        </nav>
+      )}
+
       <div className="sidebar-section-label">文件夹</div>
       <nav className="tree" aria-label="文件夹树">
-        {tree.length === 0 && <p className="tree-empty">还没有文件夹</p>}
-        {tree.map((node) => (
+        {folders.length === 0 && <p className="tree-empty">还没有文件夹</p>}
+        {folders.map((node) => (
           <FolderBranch
             key={node.path}
             node={node}
@@ -197,6 +236,7 @@ export function Sidebar(props: Props) {
             onSelectFolder={onSelectFolder}
             onSelectNote={onSelectNote}
             onDeleteNote={onDeleteNote}
+            onDeleteFolder={onDeleteFolder}
           />
         ))}
       </nav>

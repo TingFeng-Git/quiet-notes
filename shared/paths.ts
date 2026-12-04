@@ -116,7 +116,7 @@ export function buildTree(entries: import('./types').Entry[]): TreeNode[] {
       // Root notes go into a virtual folder.
       let root = folders.get('')
       if (!root) {
-        root = { path: '', name: '笔记', children: [], notes: [] }
+        root = { path: '', name: '全部笔记', children: [], notes: [] }
         folders.set('', root)
         roots.push(root)
       }

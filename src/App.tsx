@@ -567,6 +567,42 @@ export default function App() {
     }
   }
 
+  async function deleteFolder(path: string) {
+    if (!path) return
+    const affected = (p: string) => p === path || p.startsWith(`${path}/`)
+    const name = path.split('/').pop() || path
+    const notePaths = new Set([
+      ...entriesRef.current.filter((e) => e.kind === 'note' && affected(e.path)).map((e) => e.path),
+      ...notesRef.current.filter((n) => affected(n.path)).map((n) => n.path),
+    ])
+    const count = notePaths.size
+    const message = count > 0
+      ? `把「${name}」及其中 ${count} 篇笔记移到回收站？`
+      : `把「${name}」移到回收站？`
+    if (!window.confirm(message)) return
+    if (!navigator.onLine) { notify('当前离线，无法删除文件夹，请联网后重试'); return }
+
+    try {
+      await api.remove(path, false)
+      const removed = notesRef.current.filter((n) => affected(n.path))
+      notesRef.current = notesRef.current.filter((n) => !affected(n.path))
+      setNotes(notesRef.current)
+      for (const n of removed) await dropNote(n.path)
+      replaceEntries((prev) => prev.filter((e) => !affected(e.path)))
+      void setMeta('entries', entriesRef.current)
+      setFolder((prev) => (affected(prev) ? parentPath(path) : prev))
+      if (selectedRef.current && affected(selectedRef.current)) {
+        selectedRef.current = null
+        setSelectedPath(null)
+        setPane('list')
+      }
+      await refreshTree()
+      notify('文件夹已移到回收站')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '删除文件夹失败')
+    }
+  }
+
   async function restoreNote(path: string) {
     const target = origins[path] || notePath('', titleFromPath(path).replace(/^\d+-(?:\d+-)?/, ''))
     let source = path
@@ -777,6 +813,7 @@ export default function App() {
         onSelectFolder={selectFolder}
         onSelectNote={selectNote}
         onDeleteNote={(p) => void deleteNote(p)}
+        onDeleteFolder={(p) => void deleteFolder(p)}
         onCreate={openCreate}
         onSearch={() => setSearchOpen(true)}
         onTrash={() => { setTrashOpen(true); setSelectedPath(null); setPane('list'); setSidebarOpen(false) }}
@@ -809,6 +846,7 @@ export default function App() {
               onSort={setSort}
               onOpenNote={selectNote}
               onOpenFolder={selectFolder}
+              onDeleteFolder={(p) => void deleteFolder(p)}
               onCreateNote={() => openCreate('note')}
               onCreateFolder={() => openCreate('folder')}
               onBack={() => selectFolder(parentPath(folder))}
@@ -865,6 +903,7 @@ export default function App() {
           <div className="small-dialog" role="dialog" aria-label={createKind === 'note' ? '新建笔记' : '新建文件夹'}>
             <h2>{createKind === 'note' ? '新建笔记' : '新建文件夹'}</h2>
             <p>名称会成为文件名{createKind === 'note' ? '（自动补上 .md）' : ''}。</p>
+            <p className="create-location">位置：{folder || '全部笔记（根目录）'}</p>
             <input
               autoFocus
               value={fieldValue}

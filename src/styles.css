@@ -425,6 +425,8 @@ kbd {
 @keyframes tree-fade { from { opacity: .45; } to { opacity: 1; } }
 .tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-count { color: var(--faint); font-size: 10px; }
+.tree-row.virtual .tree-row-main > svg { color: var(--muted); }
+.tree-row-main.no-delete { padding-right: 0; }
 .sidebar-bottom { display: grid; gap: 2px; padding-top: 12px; border-top: 1px solid var(--border); }
 .sync-hint {
   display: flex;
@@ -501,6 +503,32 @@ kbd {
 .crumb-current { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 22px 40px; }
 .card-grid { display: flex; flex-direction: column; gap: 8px; }
+.note-card-wrap { position: relative; min-width: 0; }
+.note-card-wrap .note-card { width: 100%; }
+.note-card-wrap .folder-card { padding-right: 46px; }
+.card-delete {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s, color .15s, background .15s;
+}
+.card-delete:hover { color: var(--danger); background: var(--surface-2); }
+.note-card-wrap:hover .card-delete,
+.note-card-wrap:focus-within .card-delete { opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+  .card-delete { opacity: 1; pointer-events: auto; color: var(--muted); }
+}
 .note-card {
   display: flex;
   align-items: center;
@@ -984,6 +1012,7 @@ kbd {
 .small-dialog { max-width: 390px; padding: 26px; margin-top: 6vh; }
 .small-dialog h2 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
 .small-dialog p { margin: 0 0 18px; color: var(--muted); font-size: 12px; }
+.small-dialog p.create-location { margin-bottom: 12px; }
 .small-dialog input {
   width: 100%;
   height: 44px;
