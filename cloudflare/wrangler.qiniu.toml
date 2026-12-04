@@ -13,6 +13,8 @@
 name = "quiet-notes-qiniu"
 main = "worker.ts"
 compatibility_date = "2026-12-03"
+workers_dev = true
+preview_urls = false
 
 # Static assets built by `npm run build` (repo-root dist/).
 [assets]
@@ -22,7 +24,7 @@ binding = "ASSETS"
 [vars]
 API_VERSION = "1"
 # Kodo bucket name (the one shown in the Qiniu console).
-QINIU_BUCKET = "quiet-notes"
+QINIU_BUCKET = "quiet-notes-2026"
 # Region id; must match the bucket's region.
 QINIU_REGION = "cn-east-1"
 # Days to keep trashed notes; "0" disables the cleanup cron.

@@ -111,8 +111,9 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+/** Qiniu keeps base64 padding and only swaps +/ for -_ (see qiniu SDK util). */
 function base64Url(bytes: Uint8Array): string {
-  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_')
 }
 
 function base64UrlText(text: string): string {
@@ -335,7 +336,10 @@ export class QiniuStore implements NoteStore {
     if (!ops.length) return
     for (let offset = 0; offset < ops.length; offset += BATCH_LIMIT) {
       const chunk = ops.slice(offset, offset + BATCH_LIMIT)
-      const body = chunk.map((op) => `op=${op}`).join('&')
+      // Qiniu signs the exact urlencoded body (qiniu SDK uses querystring.stringify).
+      const params = new URLSearchParams()
+      for (const op of chunk) params.append('op', op)
+      const body = params.toString()
       const res = await fetch(this.qiniu.batchEndpoint || QBOX_BATCH_URL, {
         method: 'POST',
         headers: {
@@ -344,15 +348,16 @@ export class QiniuStore implements NoteStore {
         },
         body,
       })
-      if (!res.ok) {
+      // Qiniu answers a batch with 298 Multi-Status and per-op codes.
+      if (!res.ok && res.status !== 298) {
         throw new Error(`批量操作失败（HTTP ${res.status}）：${await safeText(res)}`)
       }
-      const results = (await res.json()) as Array<{ code?: number; error?: string }>
+      const results = (await res.json()) as Array<{ code?: number; data?: { error?: string }; error?: string }>
       const failures = results.filter((item) => Number(item.code) !== 200)
       if (failures.length) {
         const detail = failures
           .slice(0, 3)
-          .map((item) => `${item.code ?? '?'} ${item.error ?? ''}`.trim())
+          .map((item) => `${item.code ?? '?'} ${item.data?.error ?? item.error ?? ''}`.trim())
           .join('；')
         throw new Error(`批量操作部分失败（${failures.length}/${results.length}）：${detail}`)
       }
@@ -364,11 +369,11 @@ export class QiniuStore implements NoteStore {
   }
 
   private async moveKeys(pairs: Array<{ from: string; to: string }>): Promise<void> {
-    await this.batch(pairs.map((pair) => `move/${this.entryOf(pair.from)}/${this.entryOf(pair.to)}`))
+    await this.batch(pairs.map((pair) => `/move/${this.entryOf(pair.from)}/${this.entryOf(pair.to)}`))
   }
 
   private async deleteKeys(keys: string[]): Promise<void> {
-    await this.batch(keys.map((key) => `delete/${this.entryOf(key)}`))
+    await this.batch(keys.map((key) => `/delete/${this.entryOf(key)}`))
   }
 
   // ------------------------------------------------------------- helpers

@@ -491,8 +491,18 @@ export default function App() {
     const originalName = path.split('/').pop() || 'untitled.md'
     const stamp = Date.now()
 
+    // If a save is in flight, let it settle first. Deleting now would drop the
+    // local record while the request is still running, and the save would then
+    // recreate the note on the server after the UI said it was deleted.
+    if (syncingRef.current.has(path)) {
+      for (let i = 0; i < 60 && syncingRef.current.has(path); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      }
+    }
+    const latest = notesRef.current.find((n) => n.path === path) ?? record
+
     // An unsynced note has no server-side file: remove it locally, no trash.
-    if (record?.version === '') {
+    if (latest?.version === '') {
       notesRef.current = notesRef.current.filter((n) => n.path !== path)
       setNotes(notesRef.current)
       await dropNote(path)
@@ -535,8 +545,8 @@ export default function App() {
       }
 
       const updatedOrigins = { ...origins, [trashPath]: path }
-      if (record) {
-        const inTrash: NoteRecord = { ...record, path: trashPath, dirty: 0, pending: 0, updatedAt: Date.now() }
+      if (latest) {
+        const inTrash: NoteRecord = { ...latest, path: trashPath, dirty: 0, pending: 0, updatedAt: Date.now() }
         notesRef.current = [...notesRef.current.filter((n) => n.path !== path), inTrash]
         setNotes(notesRef.current)
         await dropNote(path)
@@ -544,7 +554,7 @@ export default function App() {
       }
       replaceEntries((prev) => [
         ...prev.filter((e) => e.path !== path),
-        { path: trashPath, kind: 'note', version: record?.version || '', mtime: Date.now(), size: record?.content.length || 0 },
+        { path: trashPath, kind: 'note', version: latest?.version || '', mtime: Date.now(), size: latest?.content.length || 0 },
       ])
       setOrigins(updatedOrigins)
       void setMeta('trashOrigins', updatedOrigins)

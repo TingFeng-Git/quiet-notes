@@ -72,9 +72,9 @@ NOTES_PASSWORD='换成你的密码' docker compose up -d --build
 
 笔记落在 `./vault`，删除容器不会删除笔记。
 
-### Cloudflare Workers + R2（免费额度）
+### Cloudflare Workers + R2 / 七牛云（免费额度）
 
-见 [`cloudflare/README.md`](cloudflare/README.md)。架构是 Worker + R2 对象存储（笔记仍是 `.md` 对象），API 与本地版一致，前端不需要改。免费额度：Workers 10 万请求/天、R2 10 GB-月、出站免费；手动保存的频率远低于额度。
+见 [`cloudflare/README.md`](cloudflare/README.md)。两种后端都可用：R2（需要开通 R2 订阅）或七牛云 Kodo（实名即可，不需要绑卡；通过 S3 兼容接口读写）。架构是 Worker + 对象存储（笔记仍是 `.md` 对象），API 与本地版一致，前端不需要改。免费额度：Workers 10 万请求/天；R2 10 GB-月，或七牛 10 GB 存储 / 10 万次写 / 100 万次读每月；手动保存的频率远低于额度。
 
 ### HTTPS
 

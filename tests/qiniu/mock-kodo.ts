@@ -78,10 +78,7 @@ export class MockKodo {
     // Native batch API (management host).
     if (url.pathname === '/batch') {
       const body = String(init?.body ?? '')
-      const results = body
-        .split('&')
-        .filter((part) => part.startsWith('op='))
-        .map((part) => this.applyOp(part.slice(3)))
+      const results = new URLSearchParams(body).getAll('op').map((op) => this.applyOp(op))
       return this.json(results)
     }
 
@@ -172,7 +169,7 @@ export class MockKodo {
   }
 
   private applyOp(op: string): { code: number } {
-    const [kind, ...rest] = op.split('/')
+    const [kind, ...rest] = op.replace(/^\//, '').split('/')
     if (kind === 'delete') {
       const key = this.decodeEntry(rest[0])
       if (!this.objects.has(key)) return { code: 612 }

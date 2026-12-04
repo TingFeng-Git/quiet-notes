@@ -1,8 +1,40 @@
-# Cloudflare Workers + R2 后端（可选）
+# Cloudflare Workers 后端（可选：R2 或七牛云 Kodo）
 
 这是与 `server/`（Fastify + 本地文件系统）等价的备选后端，面向免费部署。前端只调用 `/api/*`，切换后端无需改动 `src/`。
 
-## 部署步骤
+## 七牛云 Kodo 后端（不需要 R2 / 绑卡）
+
+Worker 通过七牛的 **AWS S3 兼容接口**（SigV4、path-style）读写对象，批量移动/删除走七牛原生 `/batch`，因此不需要绑定下载域名，也不需要上传凭证。`worker.ts` 会按绑定自动选择后端：有 `BUCKET`（R2）用 R2，否则用七牛。
+
+准备：
+
+1. 七牛控制台创建**私有**空间（例如 `quiet-notes`），记下区域（例如华东-浙江 = `cn-east-1`）。
+2. 在「密钥管理」生成 AK/SK（一个账号最多两对）。查看/新增 SK 需要短信验证。
+3. 编辑 `cloudflare/wrangler.qiniu.toml`：`QINIU_BUCKET`、`QINIU_REGION`。如果控制台「空间概览」里的 **S3 空间名**与空间名不同，再设置 `QINIU_S3_BUCKET`。
+
+部署：
+
+```bash
+npm run build
+npx wrangler secret put NOTES_PASSWORD    -c cloudflare/wrangler.qiniu.toml
+npx wrangler secret put QINIU_ACCESS_KEY  -c cloudflare/wrangler.qiniu.toml
+npx wrangler secret put QINIU_SECRET_KEY  -c cloudflare/wrangler.qiniu.toml
+npx wrangler deploy -c cloudflare/wrangler.qiniu.toml
+```
+
+本地联调：`cloudflare/.dev.vars` 写同样的变量；`QINIU_ENDPOINT` / `QINIU_BATCH_ENDPOINT` 可以指向本地 mock（`tests/qiniu/mock-kodo.ts`），然后 `npx wrangler dev -c cloudflare/wrangler.qiniu.toml --local`。
+
+与 R2 版的差异：
+
+- **版本号 = S3 ETag**：列表、读取、冲突检测都用同一个值，所以目录里的版本可以直接当 `baseVersion`。
+- 七牛不支持 `If-Match` 条件写，冲突检测退化为「读-比较-写」，与本地 Node 版相同的竞态窗口；单用户手动保存够用。
+- 单次 PUT 上限 4 MB：更大的附件自动走 S3 分片上传（4 MB/片），客户端仍可传 8 MB。
+- 批量 move/delete 用七牛 `/batch`（1000 个/请求），避开 Workers 免费版 50 次子请求的限制。
+- 回收站 30 天清理用 Cron Trigger（每天 03:17），`TRASH_RETENTION_DAYS=0` 关闭。
+- 免费额度（2026-12 核对）：10 GB 存储、10 万 PUT/DELETE、100 万 GET/月；手动保存远低于额度。
+- 私有空间即可，附件由 `/api/asset` 代理，不需要绑定 CDN 域名。
+
+## R2 部署步骤
 
 1. 先构建前端（静态资源会随 Worker 一起发布）：
 
@@ -79,6 +111,10 @@
 
 ## 文件
 
+- `qiniu/sigv4.ts`：AWS SigV4 签名 + S3 请求（Web Crypto，无 SDK 依赖）。
+- `qiniu/store.ts`：`QiniuStore implements NoteStore`（S3 读写 + 原生批量 move/delete + 分片上传 + 回收站清理）。
+- `wrangler.qiniu.toml`：七牛后端的部署配置（无 R2 绑定，带每日清理 cron）。
+- `tests/qiniu/`：SigV4 单测、`QiniuStore` 单测与内存版 Kodo mock。
 - `store.ts`：`R2Store implements NoteStore`，全部使用 Web Crypto / `atob` / `TextEncoder`，无 `node:fs` / `Buffer`。
 - `worker.ts`：Worker `fetch` 入口与 REST 路由。
 - `wrangler.toml`：绑定配置与免费额度注释。
