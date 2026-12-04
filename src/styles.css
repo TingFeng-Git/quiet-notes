@@ -850,6 +850,8 @@ kbd {
 }
 .paper-sheet .callout:hover .callout-controls,
 .paper-sheet .callout:focus-within .callout-controls { opacity: 1; }
+.paper-sheet .callout-toggle { display: none; }
+.paper-sheet .callout-palette { display: flex; gap: 4px; }
 .paper-sheet .callout-controls button {
   display: grid;
   place-items: center;
@@ -1176,7 +1178,24 @@ kbd {
   .merge-grid { grid-template-columns: 1fr; }
   .conflict-dialog { padding: 18px; }
   .conflict-tabs button { padding: 8px 9px; font-size: 12px; }
+  /* Touch screens have no hover: show one compact toggle instead of a full
+     row of buttons that would cover the text. */
   .paper-sheet .callout-controls { opacity: 1; }
+  .paper-sheet .callout-content { padding-right: 30px; }
+  .paper-sheet .callout-toggle { display: grid; }
+  .paper-sheet .callout-palette {
+    display: none;
+    position: absolute;
+    top: 32px;
+    right: 0;
+    z-index: 5;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .16);
+  }
+  .paper-sheet .callout-controls.open .callout-palette { display: flex; }
 }
 
 @media print {

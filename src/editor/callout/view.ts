@@ -33,6 +33,8 @@ export const calloutView = $view(calloutSchema.node, () => {
   const icon = document.createElement('span')
   const contentDOM = document.createElement('div')
   const controls = document.createElement('div')
+  const palette = document.createElement('div')
+  const toggle = document.createElement('button')
 
   function applyType(next: CalloutType) {
     type = next
@@ -61,6 +63,22 @@ export const calloutView = $view(calloutSchema.node, () => {
   controls.contentEditable = 'false'
   controls.addEventListener('mousedown', (event) => event.preventDefault())
 
+  palette.className = 'callout-palette'
+
+  // On touch screens the full row would cover the text. One small button
+  // toggles a popover instead; desktop keeps the hover-to-reveal behaviour.
+  toggle.type = 'button'
+  toggle.className = 'callout-toggle'
+  toggle.title = '更改高亮块'
+  toggle.setAttribute('aria-label', '更改高亮块')
+  toggle.tabIndex = -1
+  toggle.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.4-3.4 2 2 0 0 1 1.4-3.4H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="11" cy="7.5" r="1"/><circle cx="16" cy="8.5" r="1"/></svg>'
+  toggle.addEventListener('click', (event) => {
+    event.stopPropagation()
+    controls.classList.toggle('open')
+  })
+  controls.appendChild(toggle)
+
   for (const candidate of CALLOUT_TYPES) {
     const button = document.createElement('button')
     button.type = 'button'
@@ -68,8 +86,11 @@ export const calloutView = $view(calloutSchema.node, () => {
     button.title = LABELS[candidate]
     button.setAttribute('aria-label', LABELS[candidate])
     button.tabIndex = -1
-    button.addEventListener('click', () => dispatchType(candidate))
-    controls.appendChild(button)
+    button.addEventListener('click', () => {
+      dispatchType(candidate)
+      controls.classList.remove('open')
+    })
+    palette.appendChild(button)
   }
 
   const remove = document.createElement('button')
@@ -79,8 +100,17 @@ export const calloutView = $view(calloutSchema.node, () => {
   remove.setAttribute('aria-label', '删除高亮块')
   remove.tabIndex = -1
   remove.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>'
-  remove.addEventListener('click', removeNode)
-  controls.appendChild(remove)
+  remove.addEventListener('click', () => {
+    controls.classList.remove('open')
+    removeNode()
+  })
+  palette.appendChild(remove)
+  controls.appendChild(palette)
+
+  const closeOnOutsideClick = (event: MouseEvent) => {
+    if (!controls.contains(event.target as globalThis.Node)) controls.classList.remove('open')
+  }
+  document.addEventListener('click', closeOnOutsideClick)
 
   applyType(type)
   dom.append(icon, contentDOM, controls)
@@ -102,6 +132,9 @@ export const calloutView = $view(calloutSchema.node, () => {
     ignoreMutation(mutation) {
       const target = mutation.target as globalThis.Node | null
       return !!target && (controls.contains(target) || icon.contains(target))
+    },
+    destroy() {
+      document.removeEventListener('click', closeOnOutsideClick)
     },
   }
   }
