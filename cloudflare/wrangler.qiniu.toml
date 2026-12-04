@@ -1,0 +1,37 @@
+# Quiet Web Notes — Cloudflare Workers + 七牛云 Kodo
+#
+# Deploy from the repository root:
+#   npm run build
+#   npx wrangler deploy -c cloudflare/wrangler.qiniu.toml
+#
+# Secrets (never put these in this file):
+#   npx wrangler secret put NOTES_PASSWORD    -c cloudflare/wrangler.qiniu.toml
+#   npx wrangler secret put QINIU_ACCESS_KEY  -c cloudflare/wrangler.qiniu.toml
+#   npx wrangler secret put QINIU_SECRET_KEY  -c cloudflare/wrangler.qiniu.toml
+#
+# Paths are resolved relative to this file (wrangler 4.x).
+name = "quiet-notes-qiniu"
+main = "worker.ts"
+compatibility_date = "2026-12-03"
+
+# Static assets built by `npm run build` (repo-root dist/).
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+
+[vars]
+API_VERSION = "1"
+# Kodo bucket name (the one shown in the Qiniu console).
+QINIU_BUCKET = "quiet-notes"
+# Region id; must match the bucket's region.
+QINIU_REGION = "cn-east-1"
+# Days to keep trashed notes; "0" disables the cleanup cron.
+TRASH_RETENTION_DAYS = "30"
+# If the console shows a different "S3 空间名", set it here.
+# QINIU_S3_BUCKET = "quiet-notes-xxxx"
+
+# No [[r2_buckets]] block: the Worker falls back to the Qiniu backend.
+
+# Daily trash cleanup (Workers cron; free plan supported).
+[triggers]
+crons = ["17 3 * * *"]

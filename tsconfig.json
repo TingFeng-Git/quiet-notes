@@ -19,5 +19,5 @@
       "@shared/*": ["shared/*"]
     }
   },
-  "include": ["src", "server", "shared", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "server", "shared", "cloudflare", "vite.config.ts", "vitest.config.ts"]
 }

@@ -8,3 +8,5 @@ dist/
 coverage/
 .vitest/
 .wrangler/
+
+.dev.vars

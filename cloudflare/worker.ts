@@ -5,8 +5,9 @@
  * does not need changes. Only Web Crypto / Web platform APIs are used.
  */
 import { API_VERSION, type AssetUpload, type NoteStore } from '../shared/types'
-import type { Env } from './env'
+import type { Env, ExecutionContext, ScheduledEvent } from './env'
 import { R2Store } from './store'
+import { QiniuStore } from './qiniu/store'
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -37,7 +38,7 @@ export default {
         }
       }
 
-      const store: NoteStore = new R2Store(env.BUCKET)
+      const store: NoteStore = noteStore(env)
 
       if (pathname === '/api/tree' && request.method === 'GET') {
         return json({ entries: await store.list() })
@@ -131,9 +132,67 @@ export default {
       })
     } catch (err) {
       if (err instanceof ApiError) return apiError(err.status, err.code, err.message)
+      console.error('API 错误:', err instanceof Error ? `${err.name}: ${err.message}` : String(err))
       return apiError(500, 'error', '请求失败')
     }
   },
+
+  /**
+   * Cron entry point: drop trashed notes older than TRASH_RETENTION_DAYS.
+   * Only the Qiniu store implements it today; R2 deployments keep the
+   * previous behaviour (no automatic cleanup).
+   */
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    const days = readRetentionDays(env.TRASH_RETENTION_DAYS)
+    if (days <= 0 || !isQiniuEnv(env)) return
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const removed = await qiniuStore(env).cleanupTrash(days)
+          console.log(`回收站清理: ${removed} 个过期文件`)
+        } catch (err) {
+          console.error('回收站清理失败:', err instanceof Error ? err.message : String(err))
+        }
+      })(),
+    )
+  },
+}
+
+/** Pick the storage backend: an R2 binding wins, otherwise Qiniu. */
+function noteStore(env: Env): NoteStore {
+  if (env.BUCKET) return new R2Store(env.BUCKET)
+  return qiniuStore(env)
+}
+
+function isQiniuEnv(env: Env): boolean {
+  return !env.BUCKET && Boolean(env.QINIU_ACCESS_KEY && env.QINIU_SECRET_KEY && env.QINIU_BUCKET)
+}
+
+function qiniuStore(env: Env): QiniuStore {
+  const accessKey = env.QINIU_ACCESS_KEY?.trim() ?? ''
+  const secretKey = env.QINIU_SECRET_KEY?.trim() ?? ''
+  const bucket = env.QINIU_BUCKET?.trim() ?? ''
+  if (!accessKey || !secretKey || !bucket) {
+    throw new ApiError(
+      500,
+      'storage_not_configured',
+      '缺少七牛配置：请设置 QINIU_ACCESS_KEY、QINIU_SECRET_KEY、QINIU_BUCKET',
+    )
+  }
+  const region = env.QINIU_REGION?.trim() || 'cn-east-1'
+  const endpoint = env.QINIU_ENDPOINT?.trim() || `https://s3.${region}.qiniucs.com`
+  // Qiniu may assign a different S3 space name when the bucket name is taken.
+  const s3Bucket = env.QINIU_S3_BUCKET?.trim() || bucket
+  return new QiniuStore(
+    { endpoint, region, bucket: s3Bucket, accessKey, secretKey },
+    { accessKey, secretKey, bucket, batchEndpoint: env.QINIU_BATCH_ENDPOINT?.trim() || undefined },
+  )
+}
+
+function readRetentionDays(raw: string | undefined): number {
+  if (raw === undefined || !raw.trim()) return 30
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 0 ? value : 30
 }
 
 function passwordOf(env: Env): string {
