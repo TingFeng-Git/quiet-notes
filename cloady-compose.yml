@@ -1,0 +1,7 @@
+# Cloady-only compose: no host-path volumes (not supported on Cloady).
+# Selected by CLOADY_COMPOSEFILE_PATH in the app's environment.
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
