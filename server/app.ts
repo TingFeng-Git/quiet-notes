@@ -1,6 +1,7 @@
 /** Fastify HTTP layer for the NoteStore. */
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { lstat, readFile } from 'node:fs/promises'
+import { gzipSync } from 'node:zlib'
 import { extname, resolve, sep } from 'node:path'
 import { API_VERSION, type AssetUpload, type NoteStore } from '../shared/types'
 import { checkPassword, extractToken, signToken, verifyToken } from './auth'
@@ -59,7 +60,17 @@ function inside(target: string, root: string): boolean {
   return target === root || target.startsWith(root + sep)
 }
 
-async function serveDist(distDir: string, pathname: string): Promise<{ data: Buffer; mime: string } | null> {
+function cacheControlFor(rel: string): string {
+  const base = rel.split('/').pop() ?? rel
+  if (rel === 'index.html' || base === 'sw.js' || base === 'registerSW.js' || base === 'manifest.webmanifest') {
+    return 'no-cache'
+  }
+  // Vite emits content-hashed file names under /assets/ — safe to pin forever.
+  if (rel.startsWith('assets/') && base.includes('-')) return 'public, max-age=31536000, immutable'
+  return 'public, max-age=86400'
+}
+
+async function serveDist(distDir: string, pathname: string): Promise<{ data: Buffer; mime: string; cacheControl: string } | null> {
   let decoded: string
   try {
     decoded = decodeURIComponent(pathname)
@@ -76,7 +87,7 @@ async function serveDist(distDir: string, pathname: string): Promise<{ data: Buf
       const st = await lstat(abs)
       if (st.isFile()) {
         const mime = STATIC_MIME[extname(abs).toLowerCase()] ?? 'application/octet-stream'
-        return { data: await readFile(abs), mime }
+        return { data: await readFile(abs), mime, cacheControl: cacheControlFor(rel) }
       }
     } catch {
       // fall through to the SPA index
@@ -86,7 +97,7 @@ async function serveDist(distDir: string, pathname: string): Promise<{ data: Buf
   const index = resolve(distDir, 'index.html')
   try {
     const st = await lstat(index)
-    if (st.isFile()) return { data: await readFile(index), mime: 'text/html; charset=utf-8' }
+    if (st.isFile()) return { data: await readFile(index), mime: 'text/html; charset=utf-8', cacheControl: 'no-cache' }
   } catch {
     // no built client
   }
@@ -94,8 +105,58 @@ async function serveDist(distDir: string, pathname: string): Promise<{ data: Buf
 }
 
 export function buildApp(store: NoteStore, config: Config): FastifyInstance {
-  // Notes can be up to 4MB and base64 attachments up to 8MB (~11MB on the wire).
-  const app = Fastify({ logger: false, bodyLimit: 64 * 1024 * 1024 })
+  // Notes can be up to 4MB and base64 attachments up to 8MB (~11MB on the wire);
+  // 32MB leaves room for a few images in one save without inviting abuse.
+  const app = Fastify({
+    logger: config.isProduction ? { level: 'info' } : false,
+    bodyLimit: 32 * 1024 * 1024,
+  })
+  // Baseline security headers on every response, plus gzip for buffered
+  // text payloads (all of ours are buffered). Done by hand because
+  // @fastify/compress's global hook does not apply to routes defined
+  // before its deferred plugin registration loads.
+  app.addHook('onSend', async (request, reply, payload) => {
+    reply.header('X-Content-Type-Options', 'nosniff')
+    reply.header('Referrer-Policy', 'no-referrer')
+    reply.header('X-Frame-Options', 'DENY')
+    reply.header(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+      "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; " +
+      "worker-src 'self' blob:; frame-ancestors 'none'",
+    )
+    const acceptsGzip = (request.headers['accept-encoding'] ?? '').includes('gzip')
+    const contentType = String(reply.getHeader('content-type') ?? '')
+    const compressible = /json|text\/|javascript|css|svg|xml/.test(contentType)
+    const buffer = Buffer.isBuffer(payload)
+      ? payload
+      : typeof payload === 'string'
+        ? Buffer.from(payload)
+        : null
+    if (acceptsGzip && compressible && buffer && buffer.length > 1024) {
+      reply.header('Content-Encoding', 'gzip')
+      reply.header('Vary', 'Accept-Encoding')
+      reply.removeHeader('content-length')
+      return gzipSync(buffer)
+    }
+    return payload
+  })
+
+  // In-memory login throttling: at most 10 failures per IP per minute.
+  const loginFailures = new Map<string, number[]>()
+  function loginRateLimited(ip: string): boolean {
+    const now = Date.now()
+    const recent = (loginFailures.get(ip) ?? []).filter((t) => now - t < 60_000)
+    if (recent.length >= 10) { loginFailures.set(ip, recent); return true }
+    loginFailures.set(ip, recent)
+    return false
+  }
+  function recordLoginFailure(ip: string): void {
+    const now = Date.now()
+    const recent = (loginFailures.get(ip) ?? []).filter((t) => now - t < 60_000)
+    recent.push(now)
+    loginFailures.set(ip, recent)
+  }
 
   app.setErrorHandler((err: unknown, _request, reply) => {
     const error = err as { statusCode?: number; code?: string; message?: string }
@@ -125,14 +186,27 @@ export function buildApp(store: NoteStore, config: Config): FastifyInstance {
     }
   })
 
-  app.get('/api/health', async () => ({ ok: true, version: API_VERSION }))
+  app.get('/api/health', async (_request, reply) => {
+    try {
+      await store.ping?.()
+    } catch {
+      return reply.code(503).send({ ok: false, version: API_VERSION })
+    }
+    return { ok: true, version: API_VERSION }
+  })
 
   app.post('/api/login', async (request, reply) => {
+    const ip = request.ip || 'unknown'
+    if (loginRateLimited(ip)) {
+      return reply.code(429).send({ error: 'rate_limited', message: '尝试次数过多，请稍后再试' })
+    }
     const body = objectBody(request)
     const password = typeof body.password === 'string' ? body.password : ''
     if (!checkPassword(password, config.password)) {
+      recordLoginFailure(ip)
       return reply.code(401).send({ error: 'invalid_password', message: '密码错误' })
     }
+    loginFailures.delete(ip)
     return { token: signToken(config.password) }
   })
 
@@ -207,7 +281,7 @@ export function buildApp(store: NoteStore, config: Config): FastifyInstance {
       }
       const file = await serveDist(distDir, path)
       if (!file) return reply.code(404).type('text/plain; charset=utf-8').send('Not found')
-      return reply.type(file.mime).send(file.data)
+      return reply.type(file.mime).header('Cache-Control', file.cacheControl).send(file.data)
     })
   }
 

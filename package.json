@@ -11,8 +11,7 @@
     "start": "NODE_ENV=production tsx server/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -b --pretty false",
-    "deploy:cf": "wrangler deploy -c cloudflare/wrangler.toml"
+    "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
     "@milkdown/crepe": "^7.23.1",
@@ -33,7 +32,6 @@
     "concurrently": "^9.1.2",
     "jsdom": "^25.0.1",
     "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.17",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",

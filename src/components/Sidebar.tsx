@@ -83,15 +83,25 @@ function FolderBranch({
   return (
     <div className="tree-branch">
       <div className={`tree-row ${folder === node.path && !selectedPath ? 'active' : ''} ${isVirtual ? 'virtual' : ''}`}>
+        {hasChildren ? (
+          <button
+            type="button"
+            className="tree-caret-btn"
+            style={{ marginLeft: depth * 14 }}
+            aria-expanded={open}
+            aria-label={`${open ? '收起' : '展开'}${node.name}`}
+            onClick={(e) => { e.stopPropagation(); toggle(node.path) }}
+          >
+            <ChevronRight size={13} className={open ? 'rotated' : ''} />
+          </button>
+        ) : (
+          <span className="tree-caret-spacer" style={{ marginLeft: depth * 14 }} />
+        )}
         <button
           className={`tree-row-main ${isVirtual ? 'no-delete' : ''}`}
-          style={{ paddingLeft: 10 + depth * 14 }}
           onClick={() => onSelectFolder(node.path)}
           title={node.path || '全部笔记'}
         >
-          <span className="tree-caret" onClick={(e) => { e.stopPropagation(); if (hasChildren) toggle(node.path) }}>
-            {hasChildren ? <ChevronRight size={13} className={open ? 'rotated' : ''} /> : null}
-          </span>
           {isVirtual
             ? <Files size={16} strokeWidth={1.6} />
             : open ? <FolderOpen size={16} strokeWidth={1.6} /> : <Folder size={16} strokeWidth={1.6} />}

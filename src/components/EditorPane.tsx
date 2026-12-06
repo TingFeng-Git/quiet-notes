@@ -135,6 +135,8 @@ export function EditorPane(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const crepeRef = useRef<Crepe | null>(null)
   const applyingRef = useRef(false)
+  const syncedContentRef = useRef('')
+  const lastActiveBlockRef = useRef<HTMLElement | null>(null)
   const onChangeRef = useRef(onChange)
   const modesRef = useRef(modes)
   const tokenRef = useRef(token)
@@ -151,6 +153,7 @@ export function EditorPane(props: Props) {
   useEffect(() => {
     if (!path || !hostRef.current) return
     let cancelled = false
+    syncedContentRef.current = note?.content || ''
     const host = hostRef.current
     // Crepe's own slash menu is mounted into a hidden detached root; our
     // pinyin-aware menu is the only visible one.
@@ -210,7 +213,15 @@ export function EditorPane(props: Props) {
 
     crepe.on((listener) => {
       listener.markdownUpdated((_ctx, markdown) => {
-        if (applyingRef.current || cancelled) return
+        if (cancelled) return
+        // Emissions that merely echo the content we just loaded/applied are
+        // not user edits — swallowing them also lifts the applying guard
+        // immediately instead of relying solely on timers.
+        if (markdown === syncedContentRef.current) {
+          applyingRef.current = false
+          return
+        }
+        if (applyingRef.current) return
         onChangeRef.current(path, markdown)
       })
       listener.selectionUpdated((_ctx, selection) => {
@@ -222,7 +233,10 @@ export function EditorPane(props: Props) {
             const at = view.domAtPos(selection.head)
             const el = (at.node.nodeType === 1 ? at.node : at.node.parentElement) as HTMLElement | null
             const block = el?.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, pre') as HTMLElement | null
-            host.querySelectorAll('.qn-active-block').forEach((n) => n.classList.remove('qn-active-block'))
+            if (lastActiveBlockRef.current && lastActiveBlockRef.current !== block) {
+              lastActiveBlockRef.current.classList.remove('qn-active-block')
+            }
+            lastActiveBlockRef.current = block
             if (block) block.classList.add('qn-active-block')
           }
           if (current.typewriter && Date.now() - lastScrollRef.current > 120) {
@@ -263,7 +277,7 @@ export function EditorPane(props: Props) {
       annotateTableButtons()
       buttonObserver = new MutationObserver(annotateTableButtons)
       buttonObserver.observe(host, { childList: true, subtree: true })
-      window.setTimeout(() => { applyingRef.current = false }, 80)
+      window.requestAnimationFrame(() => { applyingRef.current = false })
     }).catch((err) => {
       console.error('[crepe] create failed', err)
       if (!cancelled) applyingRef.current = false
@@ -284,6 +298,7 @@ export function EditorPane(props: Props) {
     if (!bump || !note || !crepeRef.current) return
     const crepe = crepeRef.current
     applyingRef.current = true
+    syncedContentRef.current = note.content
     try {
       crepe.editor.action(replaceAll(note.content))
     } catch {
@@ -295,8 +310,9 @@ export function EditorPane(props: Props) {
   }, [bump])
 
   useEffect(() => {
-    if (!modes.paragraph && hostRef.current) {
-      hostRef.current.querySelectorAll('.qn-active-block').forEach((n) => n.classList.remove('qn-active-block'))
+    if (!modes.paragraph) {
+      lastActiveBlockRef.current?.classList.remove('qn-active-block')
+      lastActiveBlockRef.current = null
     }
   }, [modes.paragraph, path])
 
@@ -364,25 +380,6 @@ export function EditorPane(props: Props) {
   const title = segments.length ? segments[segments.length - 1].replace(/\.md$/i, '') : ''
   // The note body may already start with an H1 of the same title; don't print it twice.
   const hideDisplayTitle = !!note && !!title && note.content.trimStart().startsWith(`# ${title}`)
-
-  if (!note) {
-    return (
-      <section className="editor-pane empty-editor">
-        <div className="editor-empty-art">
-          <svg viewBox="0 0 160 120" aria-hidden="true">
-            <rect x="18" y="16" width="100" height="88" rx="10" fill="currentColor" opacity=".05" />
-            <rect x="28" y="12" width="100" height="88" rx="10" fill="var(--surface)" stroke="currentColor" strokeWidth="1.5" opacity=".6" />
-            <line x1="46" y1="40" x2="108" y2="40" stroke="currentColor" strokeWidth="3" strokeLinecap="round" opacity=".4" />
-            <line x1="46" y1="56" x2="98" y2="56" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity=".3" />
-            <line x1="46" y1="70" x2="112" y2="70" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity=".3" />
-            <line x1="46" y1="84" x2="84" y2="84" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity=".3" />
-          </svg>
-        </div>
-        <h2>选一篇笔记，开始安静地写</h2>
-        <p>左侧挑选，或者按 <kbd>⌘ K</kbd> 搜索。</p>
-      </section>
-    )
-  }
 
   return (
     <section className={`editor-pane ${modes.focus ? 'focus-mode' : ''} ${modes.paragraph ? 'paragraph-focus' : ''}`} aria-label="编辑器">

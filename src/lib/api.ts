@@ -3,7 +3,6 @@
  * in one place so a backend mismatch can be fixed without touching UI code.
  */
 import type {
-  AssetUpload,
   CreateRequest,
   Entry,
   LoginResponse,
@@ -62,33 +61,42 @@ function messageOf(body: unknown, fallback: string): string {
   return fallback
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = getToken()
-  const headers = new Headers(init.headers)
-  if (token) headers.set('Authorization', `Bearer ${token}`)
-  if (init.body && typeof init.body === 'string') headers.set('Content-Type', 'application/json')
-
-  let res: Response
+async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    res = await fetch(`/api${path}`, { ...init, headers })
-  } catch {
+    return await fetch(`/api${path}`, { ...init, signal: controller.signal })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError(0, '请求超时，请检查网络后重试')
+    }
     throw new ApiError(0, '网络连接失败')
+  } finally {
+    window.clearTimeout(timer)
   }
+}
 
+async function throwForStatus(res: Response, token: string, fallback: string): Promise<never> {
+  const body = await readBody(res)
   if (res.status === 401) {
-    const body = await readBody(res)
     if (token) {
       clearToken()
       window.dispatchEvent(new Event('quiet-notes:unauthorized'))
     }
     throw new ApiError(401, messageOf(body, token ? '登录已过期，请重新输入密码' : '密码错误'))
   }
-  if (!res.ok) {
-    const body = await readBody(res)
-    throw new ApiError(res.status, messageOf(body, `请求失败 (${res.status})`))
-  }
-  const body = await readBody(res)
-  return body as T
+  throw new ApiError(res.status, messageOf(body, fallback))
+}
+
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<T> {
+  const token = getToken()
+  const headers = new Headers(init.headers)
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  if (init.body && typeof init.body === 'string') headers.set('Content-Type', 'application/json')
+
+  const res = await fetchWithTimeout(path, { ...init, headers }, timeoutMs)
+  if (!res.ok) await throwForStatus(res, token, `请求失败 (${res.status})`)
+  return (await readBody(res)) as T
 }
 
 export const api = {
@@ -113,24 +121,15 @@ export const api = {
     const headers = new Headers()
     if (token) headers.set('Authorization', `Bearer ${token}`)
     headers.set('Content-Type', 'application/json')
-    let res: Response
-    try {
-      res = await fetch('/api/sync', { method: 'POST', headers, body: JSON.stringify(req) })
-    } catch {
-      throw new ApiError(0, '网络连接失败')
+    // Saves upload the full body (plus base64 assets); allow slow networks.
+    const res = await fetchWithTimeout('/sync', { method: 'POST', headers, body: JSON.stringify(req) }, 120_000)
+    if (res.status === 409) {
+      const body = (await readBody(res)) as SyncResponse
+      if (body && (body as SyncConflict).error === 'conflict') return body
+      throw new ApiError(409, messageOf(body, '同步失败 (409)'))
     }
-    if (res.status === 401) {
-      const body = await readBody(res)
-      if (token) {
-        clearToken()
-        window.dispatchEvent(new Event('quiet-notes:unauthorized'))
-      }
-      throw new ApiError(401, messageOf(body, token ? '登录已过期，请重新输入密码' : '密码错误'))
-    }
-    const body = (await readBody(res)) as SyncResponse
-    if (res.status === 409 && body && (body as SyncConflict).error === 'conflict') return body
-    if (!res.ok) throw new ApiError(res.status, messageOf(body, `同步失败 (${res.status})`))
-    return body
+    if (!res.ok) await throwForStatus(res, token, `同步失败 (${res.status})`)
+    return (await readBody(res)) as SyncResponse
   },
 
   create(req: CreateRequest): Promise<Entry> {
@@ -152,8 +151,14 @@ export const api = {
     })
   },
 
-  putAsset(asset: AssetUpload): Promise<{ url?: string }> {
-    return request<{ url?: string }>('/asset', { method: 'POST', body: JSON.stringify(asset) })
+  /** Download an asset as a Blob (for export); throws ApiError on failure. */
+  async getAssetBlob(path: string): Promise<Blob> {
+    const token = getToken()
+    const headers = new Headers()
+    if (token) headers.set('Authorization', `Bearer ${token}`)
+    const res = await fetchWithTimeout(`/asset?path=${encodeURIComponent(path)}`, { headers }, 60_000)
+    if (!res.ok) await throwForStatus(res, token, `附件下载失败 (${res.status})`)
+    return res.blob()
   },
 
   /** Asset URLs need the token as a query parameter (fetch() cannot set headers on <img>). */

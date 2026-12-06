@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { buildApp } from '../../server/app'
-import type { Config } from '../../server/config'
+import { loadConfig, type Config } from '../../server/config'
 import { FileStore } from '../../server/store'
 import {
   API_VERSION,
@@ -663,5 +663,82 @@ describe('回收站自动清理', () => {
 
     expect(await store.cleanupTrash(30)).toBe(1)
     expect(existsSync(legacy)).toBe(false)
+  })
+})
+
+describe('登录限速与安全头', () => {
+  it('10 次失败后登录返回 429', async () => {
+    for (let i = 0; i < 10; i++) {
+      const bad = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'wrong' } })
+      expect(bad.statusCode).toBe(401)
+    }
+    const blocked = await app.inject({ method: 'POST', url: '/api/login', payload: { password: 'quietnotes' } })
+    expect(blocked.statusCode).toBe(429)
+  })
+
+  it('响应带安全头', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/health' })
+    expect(res.headers['x-content-type-options']).toBe('nosniff')
+    expect(res.headers['content-security-policy']).toContain("default-src 'self'")
+    expect(res.headers['x-frame-options']).toBe('DENY')
+  })
+})
+
+describe('移动/删除不存在的目标返回 400', () => {
+  it('move 来源不存在 -> 400 invalid_request', async () => {
+    const res = await app.inject({
+      method: 'PATCH', url: '/api/move', headers: auth(),
+      payload: { from: '不存在.md', to: 'x.md' },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(res.json().error).toBe('invalid_request')
+  })
+
+  it('delete 目标不存在 -> 400', async () => {
+    const res = await app.inject({ method: 'DELETE', url: noteUrl('不存在.md'), headers: auth() })
+    expect(res.statusCode).toBe(400)
+  })
+})
+
+describe('健康探活', () => {
+  it('存储 ping 失败时 health 返回 503', async () => {
+    const broken = {
+      ping: async () => { throw new Error('storage down') },
+    } as unknown as NoteStore
+    const app2 = buildApp(broken, configFor(vault))
+    await app2.ready()
+    const res = await app2.inject({ method: 'GET', url: '/api/health' })
+    expect(res.statusCode).toBe(503)
+    expect(res.json().ok).toBe(false)
+    await app2.close()
+  })
+})
+
+describe('静态缓存头（生产模式）', () => {
+  it.skipIf(!existsSync('dist/index.html'))('index.html no-cache，静态资源长缓存', async () => {
+    const prodApp = buildApp(new FileStore(vault, { seed: false }), { ...configFor(vault), isProduction: true })
+    await prodApp.ready()
+    const index = await prodApp.inject({ method: 'GET', url: '/index.html' })
+    expect(index.statusCode).toBe(200)
+    expect(index.headers['cache-control']).toBe('no-cache')
+    const mainJs = readdirSync('dist/assets').find((f) => f.startsWith('index-') && f.endsWith('.js'))
+    expect(mainJs).toBeTruthy()
+    const gzipped = await prodApp.inject({ method: 'GET', url: `/assets/${mainJs}`, headers: { 'accept-encoding': 'gzip' } })
+    expect(gzipped.headers['content-encoding']).toBe('gzip')
+    expect(gzipped.headers['cache-control']).toContain('immutable')
+    const favicon = await prodApp.inject({ method: 'GET', url: '/favicon.svg' })
+    expect(favicon.statusCode).toBe(200)
+    expect(favicon.headers['cache-control']).toContain('max-age=')
+    await prodApp.close()
+  })
+})
+
+describe('生产配置', () => {
+  it('production 未设置 NOTES_PASSWORD 时拒绝启动', () => {
+    expect(() => loadConfig({ NODE_ENV: 'production', VAULT_PATH: vault } as NodeJS.ProcessEnv)).toThrow(/NOTES_PASSWORD/)
+  })
+  it('开发模式仍允许默认密码', () => {
+    const cfg = loadConfig({ VAULT_PATH: vault } as NodeJS.ProcessEnv)
+    expect(cfg.password).toBe('quietnotes')
   })
 })

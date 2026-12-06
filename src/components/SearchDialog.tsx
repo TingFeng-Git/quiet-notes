@@ -3,6 +3,7 @@ import MiniSearch from 'minisearch'
 import { FileText, Search, X } from 'lucide-react'
 import type { NoteRecord } from '../lib/db'
 import { escapeRegExp } from '../lib/util'
+import { tokenizeCjk } from '../lib/searchTokenize'
 
 interface Result {
   path: string
@@ -15,6 +16,22 @@ interface Props {
   notes: NoteRecord[]
   onClose(): void
   onOpen(path: string): void
+}
+
+interface SearchDoc {
+  id: string
+  path: string
+  title: string
+  content: string
+}
+
+function toDoc(n: NoteRecord): SearchDoc {
+  return {
+    id: n.path,
+    path: n.path,
+    title: n.path.split('/').pop()?.replace(/\.md$/i, '') || n.path,
+    content: n.content,
+  }
 }
 
 function Highlight({ text, terms }: { text: string; terms: string[] }) {
@@ -42,32 +59,68 @@ function snippet(content: string, terms: string[]): string {
 export function SearchDialog({ notes, onClose, onOpen }: Props) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const [indexVersion, setIndexVersion] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const indexRef = useRef<MiniSearch<SearchDoc> | null>(null)
+  const indexedRef = useRef<Map<string, SearchDoc>>(new Map())
 
-  const index = useMemo(() => {
-    const mini = new MiniSearch({
+  // Build the index once, then keep it in sync incrementally so typing in
+  // the editor does not rebuild a full-text index over every note.
+  if (!indexRef.current) {
+    const mini = new MiniSearch<SearchDoc>({
       fields: ['title', 'content'],
       storeFields: ['path', 'title', 'content'],
       searchOptions: { boost: { title: 4 }, prefix: true, fuzzy: 0.15 },
+      tokenize: tokenizeCjk,
     })
-    mini.addAll(notes.filter((n) => !n.path.startsWith('.trash/')).map((n) => ({
-      id: n.path,
-      path: n.path,
-      title: n.path.split('/').pop()?.replace(/\.md$/i, '') || n.path,
-      content: n.content,
-    })))
-    return mini
+    const docs = notes.filter((n) => !n.path.startsWith('.trash/')).map(toDoc)
+    mini.addAll(docs)
+    indexRef.current = mini
+    indexedRef.current = new Map(docs.map((d) => [d.id, d]))
+  }
+
+  useEffect(() => {
+    const mini = indexRef.current
+    if (!mini) return
+    const next = new Map(
+      notes.filter((n) => !n.path.startsWith('.trash/')).map((n) => [n.path, toDoc(n)]),
+    )
+    let changed = false
+    for (const id of [...indexedRef.current.keys()]) {
+      if (!next.has(id)) {
+        mini.discard(id)
+        indexedRef.current.delete(id)
+        changed = true
+      }
+    }
+    for (const [id, doc] of next) {
+      const prev = indexedRef.current.get(id)
+      if (!prev) {
+        mini.add(doc)
+        indexedRef.current.set(id, doc)
+        changed = true
+      } else if (prev.title !== doc.title || prev.content !== doc.content) {
+        mini.discard(id)
+        mini.add(doc)
+        indexedRef.current.set(id, doc)
+        changed = true
+      }
+    }
+    if (changed) setIndexVersion((v) => v + 1)
   }, [notes])
 
   const results: Result[] = useMemo(() => {
-    if (!query.trim()) return []
-    return index.search(query.trim()).slice(0, 30).map((r) => ({
+    void indexVersion
+    const mini = indexRef.current
+    if (!mini || !query.trim()) return []
+    return mini.search(query.trim()).slice(0, 30).map((r) => ({
       path: String(r.path ?? r.id),
       title: String(r.title ?? ''),
       content: String(r.content ?? ''),
       terms: r.terms || [],
     }))
-  }, [index, query])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, indexVersion])
 
   useEffect(() => { setActive(0) }, [query])
   useEffect(() => { inputRef.current?.focus() }, [])

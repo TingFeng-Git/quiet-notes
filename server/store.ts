@@ -2,6 +2,7 @@
 import { mkdirSync, promises as fs, realpathSync, type Dirent, type Stats } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { invalid } from '../shared/errors'
 import {
   ASSETS_DIR,
   TRASH_DIR,
@@ -72,16 +73,6 @@ function isInside(target: string, root: string): boolean {
   return target === root || target.startsWith(root + sep)
 }
 
-type InvalidError = Error & { statusCode: number; code: string }
-
-/** Validation failures are client errors; real I/O failures stay as 500. */
-function invalid(message: string): InvalidError {
-  const err = new Error(message) as InvalidError
-  err.statusCode = 400
-  err.code = 'invalid_request'
-  return err
-}
-
 function normalizeForStore(input: string): string {
   try {
     return normalizePath(input)
@@ -114,6 +105,8 @@ export class FileStore implements NoteStore {
   private readonly ready: Promise<void>
   /** Per-path async mutex. Sorted key acquisition avoids deadlocks. */
   private readonly locks = new Map<string, Promise<void>>()
+  /** path -> {mtime,size,version}; lets list() avoid re-reading unchanged files. */
+  private readonly hashCache = new Map<string, { mtime: number; size: number; version: string }>()
 
   constructor(vaultPath: string, options: FileStoreOptions = {}) {
     this.root = resolve(vaultPath)
@@ -194,14 +187,28 @@ export class FileStore implements NoteStore {
     await fs.writeFile(abs, SEED_CONTENT, 'utf8')
   }
 
-  private async versionAt(abs: string): Promise<string | null> {
+  private async versionAt(abs: string, rel?: string): Promise<string | null> {
     try {
       const st = await fs.stat(abs)
       if (!st.isFile()) return null
-      return sha256(await fs.readFile(abs))
+      if (rel) {
+        const hit = this.hashCache.get(rel)
+        if (hit && hit.mtime === Math.floor(st.mtimeMs) && hit.size === st.size) return hit.version
+      }
+      const data = await fs.readFile(abs)
+      const version = sha256(data)
+      if (rel) this.hashCache.set(rel, { mtime: Math.floor(st.mtimeMs), size: data.length, version })
+      return version
     } catch (err) {
       if (isErrno(err, 'ENOENT')) return null
       throw err
+    }
+  }
+
+  private invalidateHashCache(prefix?: string): void {
+    if (!prefix) { this.hashCache.clear(); return }
+    for (const key of [...this.hashCache.keys()]) {
+      if (key === prefix || key.startsWith(`${prefix}/`)) this.hashCache.delete(key)
     }
   }
 
@@ -231,14 +238,23 @@ export class FileStore implements NoteStore {
           await walk(rel)
         } else if (dirent.isFile() && dirent.name.toLowerCase().endsWith(NOTE_EXT)) {
           const abs = await this.safePath(rel)
-          const data = await fs.readFile(abs)
           const childStat = await fs.stat(abs)
+          const mtime = Math.floor(childStat.mtimeMs)
+          const hit = this.hashCache.get(rel)
+          let version: string
+          if (hit && hit.mtime === mtime && hit.size === childStat.size) {
+            version = hit.version
+          } else {
+            const data = await fs.readFile(abs)
+            version = sha256(data)
+            this.hashCache.set(rel, { mtime, size: data.length, version })
+          }
           entries.push({
             path: rel,
             kind: 'note',
-            version: sha256(data),
-            mtime: Math.floor(childStat.mtimeMs),
-            size: data.length,
+            version,
+            mtime,
+            size: childStat.size,
           })
         }
         // Symlinks are deliberately skipped: they are not note entries.
@@ -267,10 +283,12 @@ export class FileStore implements NoteStore {
     }
     const st = await fs.stat(abs)
     if (!st.isFile()) return null
+    const version = sha256(data)
+    this.hashCache.set(path, { mtime: Math.floor(st.mtimeMs), size: data.length, version })
     return {
       path,
       content: data.toString('utf8'),
-      version: sha256(data),
+      version,
       mtime: Math.floor(st.mtimeMs),
     }
   }
@@ -288,7 +306,7 @@ export class FileStore implements NoteStore {
     if (data.length > MAX_NOTE_BYTES) throw invalid('笔记内容过大')
 
     const abs = await this.safePath(path)
-    const currentVersion = await this.versionAt(abs)
+    const currentVersion = await this.versionAt(abs, path)
     const baseVersion = req.baseVersion || ''
 
     if (baseVersion) {
@@ -329,6 +347,7 @@ export class FileStore implements NoteStore {
       await fs.rename(tmp, abs)
       tmp = undefined
       st = await fs.stat(abs)
+      this.hashCache.set(path, { mtime: Math.floor(st.mtimeMs), size: data.length, version: sha256(data) })
     } catch (err) {
       // Best-effort rollback: a failed note write must not leave orphan assets.
       if (tmp) {
@@ -417,7 +436,10 @@ export class FileStore implements NoteStore {
 
       const fromAbs = await this.safePath(from)
       const toAbs = await this.safePath(to)
-      await fs.stat(fromAbs) // throws when source is missing
+      await fs.stat(fromAbs).catch((err: unknown) => {
+        if (isErrno(err, 'ENOENT')) throw invalid('来源不存在')
+        throw err
+      })
       await fs.mkdir(dirname(toAbs), { recursive: true })
       const occupied = await fs.lstat(toAbs).catch((err: unknown) => {
         if (isErrno(err, 'ENOENT')) return false
@@ -425,6 +447,7 @@ export class FileStore implements NoteStore {
       })
       if (occupied) throw invalid('目标路径已存在')
       await fs.rename(fromAbs, toAbs)
+      this.invalidateHashCache(from)
     })
   }
 
@@ -436,10 +459,14 @@ export class FileStore implements NoteStore {
         if (!purge) throw invalid('不能把回收站自身移入回收站')
       }
       const abs = await this.safePath(normalized)
-      await fs.lstat(abs) // throws when the target is missing
+      await fs.lstat(abs).catch((err: unknown) => {
+        if (isErrno(err, 'ENOENT')) throw invalid('目标不存在')
+        throw err
+      })
 
       if (purge) {
         await fs.rm(abs, { recursive: true, force: true })
+        this.invalidateHashCache(normalized)
         return
       }
 
@@ -459,7 +486,13 @@ export class FileStore implements NoteStore {
         destAbs = await this.safePath(destRel)
       }
       await fs.rename(abs, destAbs)
+      this.invalidateHashCache(normalized)
     })
+  }
+
+  async ping(): Promise<void> {
+    const st = await fs.stat(this.realRoot)
+    if (!st.isDirectory()) throw new Error('vault root is not a directory')
   }
 
   /** The timestamp stamped onto a trashed item's filename, or null when absent. */

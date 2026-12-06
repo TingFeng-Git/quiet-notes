@@ -24,7 +24,13 @@ function readRetentionDays(raw: string | undefined): number {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const password = env.NOTES_PASSWORD || 'quietnotes'
+  const isProduction = env.NODE_ENV === 'production'
+  const password = env.NOTES_PASSWORD?.trim() || ''
+  if (!password && isProduction) {
+    // Never fall back to a well-known default password in production.
+    throw new Error('NOTES_PASSWORD is required in production')
+  }
+  const effectivePassword = password || 'quietnotes'
   const vaultPath = resolve(env.VAULT_PATH || '/data/workspace/mynotes-vault')
   const host = env.HOST || '0.0.0.0'
   const port = readPort(env.PORT)
@@ -33,11 +39,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   mkdirSync(vaultPath, { recursive: true })
 
   return {
-    password,
+    password: effectivePassword,
     vaultPath,
     port,
     host,
-    isProduction: env.NODE_ENV === 'production',
+    isProduction,
     trashRetentionDays: readRetentionDays(env.TRASH_RETENTION_DAYS),
   }
 }
