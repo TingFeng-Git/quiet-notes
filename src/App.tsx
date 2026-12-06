@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import JSZip from 'jszip'
-import { FolderPlus, Plus, X } from 'lucide-react'
+import { FolderPlus, Menu, Plus, X } from 'lucide-react'
 import { notePath, parentPath, sanitizeName, titleFromPath, uniquePath } from '@shared/paths'
 import type { Entry, NotePayload, SyncSuccess } from '@shared/types'
 import { api, clearToken, getToken, setToken, ApiError } from './lib/api'
@@ -16,29 +15,24 @@ import {
   type NoteRecord,
 } from './lib/db'
 import { downloadText, extractAssets, formatTime, isComposing, shiftPath } from './lib/util'
+import { applyAssetPlaceholders, mergeAfterSave } from './lib/syncMerge'
+import { useTheme } from './hooks/useTheme'
+import { useToast } from './hooks/useToast'
 import { Login } from './components/Login'
 import { Sidebar } from './components/Sidebar'
 import { NoteList } from './components/NoteList'
 import { EditorSkeleton, EmptyEditor } from './components/EditorFallbacks'
-import { SearchDialog } from './components/SearchDialog'
 import { ConflictDialog } from './components/ConflictDialog'
 import { TrashView } from './components/TrashView'
-import type { FocusMode, SyncState, ThemeMode, ThemeName } from './types'
+import type { FocusMode, SyncState } from './types'
 
 // Milkdown/Crepe is only needed once a note is opened.
 const EditorPane = lazy(() => import('./components/EditorPane').then((m) => ({ default: m.EditorPane })))
+const SearchDialog = lazy(() => import('./components/SearchDialog').then((m) => ({ default: m.SearchDialog })))
 
 interface ConflictState {
   mine: NoteRecord
   theirs: NotePayload
-}
-
-function readLocal<T extends string>(key: string, fallback: T): T {
-  try {
-    return (localStorage.getItem(key) as T) || fallback
-  } catch {
-    return fallback
-  }
 }
 
 export default function App() {
@@ -58,33 +52,28 @@ export default function App() {
   const [renameTarget, setRenameTarget] = useState<string | null>(null)
   const [fieldValue, setFieldValue] = useState('')
   const [conflict, setConflict] = useState<ConflictState | null>(null)
+  const [dismissedConflict, setDismissedConflict] = useState<ConflictState | null>(null)
   const [syncingSet, setSyncingSet] = useState<Set<string>>(() => new Set())
   const [remoteSet, setRemoteSet] = useState<Set<string>>(() => new Set())
   const [bumps, setBumps] = useState<Record<string, number>>({})
-  const [toast, setToast] = useState('')
-  const [theme, setTheme] = useState<ThemeName>(() => readLocal<ThemeName>('quiet-notes.theme', 'paper'))
-  const [mode, setMode] = useState<ThemeMode>(() => readLocal<ThemeMode>('quiet-notes.mode', 'light'))
+  const { toast, notify, dismissToast } = useToast()
+  const { theme, setTheme, mode, setMode } = useTheme()
   const [modes, setModes] = useState<FocusMode>({ focus: false, typewriter: false, paragraph: false })
 
   const notesRef = useRef(notes)
   const entriesRef = useRef(entries)
   const tokenRef = useRef(token)
   const selectedRef = useRef(selectedPath)
+  const originsRef = useRef(origins)
   const dirtyPathsRef = useRef<Set<string>>(new Set())
   const checkpointRef = useRef<number | null>(null)
   const syncingRef = useRef<Set<string>>(new Set())
   const treeBusyRef = useRef(false)
-  const toastRef = useRef<number | null>(null)
   notesRef.current = notes
   entriesRef.current = entries
   tokenRef.current = token
   selectedRef.current = selectedPath
-
-  function notify(message: string) {
-    setToast(message)
-    if (toastRef.current) window.clearTimeout(toastRef.current)
-    toastRef.current = window.setTimeout(() => setToast(''), 3200)
-  }
+  originsRef.current = origins
 
   function replaceNote(note: NoteRecord) {
     setNotes((prev) => {
@@ -160,14 +149,41 @@ export default function App() {
       setEntries(tree.entries)
       void setMeta('entries', tree.entries)
 
-      const incoming: NoteRecord[] = []
-      const changed = new Set<string>()
       const remoteNotes = tree.entries.filter((e) => e.kind === 'note' && !e.path.startsWith('.'))
+      const remotePaths = new Set(remoteNotes.map((e) => e.path))
+      const localByPath = new Map(notesRef.current.map((n) => [n.path, n]))
+
+      const toFetch: Entry[] = []
+      const changed = new Set<string>()
       for (const entry of remoteNotes) {
-        const local = notesRef.current.find((n) => n.path === entry.path)
+        const local = localByPath.get(entry.path)
         if (!local || (!local.dirty && !local.pending && local.version !== entry.version)) {
+          toFetch.push(entry)
+        } else if ((local.dirty || local.pending) && local.version !== entry.version) {
+          changed.add(entry.path)
+        }
+      }
+
+      // Reconcile remote deletions: a locally clean, synced note that no
+      // longer exists remotely was deleted (or renamed away) on another
+      // device — drop the local copy instead of resurrecting it on save.
+      const removedLocal = notesRef.current.filter(
+        (n) => !n.path.startsWith('.') && n.version !== '' && !n.dirty && !n.pending && !remotePaths.has(n.path),
+      )
+      if (removedLocal.length) {
+        const removedPaths = new Set(removedLocal.map((n) => n.path))
+        notesRef.current = notesRef.current.filter((n) => !removedPaths.has(n.path))
+        setNotes(notesRef.current)
+        for (const n of removedLocal) await dropNote(n.path)
+      }
+
+      // Fetch changed notes with bounded concurrency instead of one-by-one.
+      const incoming: NoteRecord[] = []
+      for (let i = 0; i < toFetch.length; i += 4) {
+        const chunk = toFetch.slice(i, i + 4)
+        const fetched = await Promise.all(chunk.map(async (entry) => {
           const payload = await api.getNote(entry.path)
-          incoming.push({
+          return {
             path: payload.path,
             content: payload.content,
             version: payload.version,
@@ -175,10 +191,9 @@ export default function App() {
             dirty: 0,
             pending: 0,
             updatedAt: Date.now(),
-          })
-        } else if ((local.dirty || local.pending) && local.version !== entry.version) {
-          changed.add(entry.path)
-        }
+          } satisfies NoteRecord
+        }))
+        incoming.push(...fetched)
       }
       if (incoming.length) {
         const map = new Map(notesRef.current.map((n) => [n.path, n]))
@@ -243,6 +258,14 @@ export default function App() {
   async function saveNote(path: string) {
     const note = notesRef.current.find((n) => n.path === path)
     if (!note || syncingRef.current.has(path)) return
+    // A dismissed conflict must be resolved explicitly; a plain save would
+    // silently overwrite the cloud version it already rebased onto.
+    if (dismissedConflict && dismissedConflict.mine.path === path) {
+      setConflict(dismissedConflict)
+      setDismissedConflict(null)
+      notify('请先处理同步冲突，再保存')
+      return
+    }
     flushCheckpoint([path])
 
     if (!navigator.onLine) {
@@ -287,31 +310,30 @@ export default function App() {
         void setMeta('entries', entriesRef.current)
         setNotes((prev) => [...prev, copy])
         notesRef.current = [...notesRef.current, copy]
-        // Rebase so "keep mine" can be pushed without another 409.
-        replaceNote({ ...note, version: theirs.version, dirty: 1, updatedAt: Date.now() })
-        setConflict({ mine: note, theirs })
+        // Rebase so "keep mine" can be pushed without another 409. Use the
+        // latest local record so keystrokes made during the request survive.
+        const latestNow = notesRef.current.find((n) => n.path === path) ?? note
+        replaceNote({ ...latestNow, version: theirs.version, dirty: 1, pending: 0, updatedAt: Date.now() })
+        setConflict({ mine: latestNow, theirs })
         notify('检测到冲突，云端版本已另存为本地副本')
         return
       }
 
       const success = res as SyncSuccess
-      let finalContent = content
-      placeholders.forEach((placeholder, i) => {
-        const remote = success.assets[i]
-        if (remote) finalContent = finalContent.split(placeholder).join(remote)
-      })
-      const saved: NoteRecord = {
-        ...note,
-        content: finalContent,
-        version: success.note.version,
-        mtime: success.note.mtime,
-        dirty: 0,
-        pending: 0,
-        updatedAt: Date.now(),
-      }
+      const finalContent = applyAssetPlaceholders(content, placeholders, success.assets)
+      // Re-read the live record: the user may have kept typing while the
+      // request was in flight, and that newer content must not be clobbered.
+      const latestNow = notesRef.current.find((n) => n.path === path) ?? note
+      const mappedLatest = applyAssetPlaceholders(latestNow.content, placeholders, success.assets)
+      const saved = mergeAfterSave(
+        { ...latestNow, content: mappedLatest },
+        finalContent,
+        success.note.version,
+        success.note.mtime,
+      )
       replaceNote(saved)
       await putNote(saved)
-      if (finalContent !== note.content) bumpContent(path)
+      if (mappedLatest !== latestNow.content) bumpContent(path)
       replaceEntries((prev) => prev.map((e) => e.path === path
         ? { ...e, version: saved.version, mtime: saved.mtime }
         : e))
@@ -321,7 +343,7 @@ export default function App() {
         next.delete(path)
         return next
       })
-      notify('已同步')
+      notify(saved.dirty ? '已同步到云端，之后的修改仍未保存' : '已同步')
     } catch (err) {
       if (!navigator.onLine) {
         const latest = notesRef.current.find((n) => n.path === path)
@@ -347,6 +369,7 @@ export default function App() {
 
   async function resolveConflict(choice: 'mine' | 'cloud' | 'merge', merged?: string) {
     if (!conflict) return
+    setDismissedConflict(null)
     const { mine, theirs } = conflict
     const path = mine.path
     if (choice === 'cloud') {
@@ -510,7 +533,22 @@ export default function App() {
       void setMeta('entries', entriesRef.current)
       setSelectedPath(null)
       setPane('list')
-      notify('已从未同步的笔记中移除')
+      if (latest) {
+        const gone = latest
+        notify('已从未同步的笔记中移除', {
+          label: '撤销',
+          run: () => {
+            if (notesRef.current.some((n) => n.path === gone.path)) return
+            notesRef.current = [...notesRef.current, gone]
+            setNotes(notesRef.current)
+            void putNote(gone)
+            replaceEntries((prev) => prev.some((e) => e.path === gone.path) ? prev : [...prev, {
+              path: gone.path, kind: 'note', version: gone.version, mtime: gone.mtime, size: gone.content.length,
+            }])
+            void setMeta('entries', entriesRef.current)
+          },
+        })
+      }
       return
     }
 
@@ -544,7 +582,7 @@ export default function App() {
         }
       }
 
-      const updatedOrigins = { ...origins, [trashPath]: path }
+      const updatedOrigins = { ...originsRef.current, [trashPath]: path }
       if (latest) {
         const inTrash: NoteRecord = { ...latest, path: trashPath, dirty: 0, pending: 0, updatedAt: Date.now() }
         notesRef.current = [...notesRef.current.filter((n) => n.path !== path), inTrash]
@@ -561,7 +599,10 @@ export default function App() {
       void setMeta('entries', entriesRef.current)
       setSelectedPath(null)
       setPane('list')
-      notify(guessed ? '已移到回收站（路径按服务端规则推断）' : '已移到回收站')
+      notify(guessed ? '已移到回收站（路径按服务端规则推断）' : '已移到回收站', {
+        label: '撤销',
+        run: () => { void restoreNote(trashPath, path) },
+      })
     } catch (err) {
       notify(err instanceof Error ? err.message : '删除失败')
     }
@@ -581,6 +622,8 @@ export default function App() {
       : `把「${name}」移到回收站？`
     if (!window.confirm(message)) return
     if (!navigator.onLine) { notify('当前离线，无法删除文件夹，请联网后重试'); return }
+    const stampApprox = Date.now()
+    const originalPaths = [...notePaths]
 
     try {
       await api.remove(path, false)
@@ -597,14 +640,32 @@ export default function App() {
         setPane('list')
       }
       await refreshTree()
+      // Record where each trashed note came from so restoring it later
+      // returns it to its original folder instead of the root.
+      const trashEntries = entriesRef.current.filter(
+        (e) => e.kind === 'note' && e.path.startsWith('.trash/'),
+      )
+      const discovered: Record<string, string> = {}
+      for (const orig of originalPaths) {
+        const rel = orig.startsWith(`${path}/`) ? orig.slice(path.length + 1) : orig.split('/').pop() || ''
+        const candidates = trashEntries
+          .filter((e) => e.path.endsWith(`-${name}/${rel}`))
+          .sort((a, b) => Math.abs(a.mtime - stampApprox) - Math.abs(b.mtime - stampApprox))
+        if (candidates[0]) discovered[candidates[0].path] = orig
+      }
+      if (Object.keys(discovered).length) {
+        const nextOrigins = { ...originsRef.current, ...discovered }
+        setOrigins(nextOrigins)
+        void setMeta('trashOrigins', nextOrigins)
+      }
       notify('文件夹已移到回收站')
     } catch (err) {
       notify(err instanceof Error ? err.message : '删除文件夹失败')
     }
   }
 
-  async function restoreNote(path: string) {
-    const target = origins[path] || notePath('', titleFromPath(path).replace(/^\d+-(?:\d+-)?/, ''))
+  async function restoreNote(path: string, explicitTarget?: string) {
+    const target = explicitTarget || originsRef.current[path] || notePath('', titleFromPath(path).replace(/^\d+-(?:\d+-)?/, ''))
     let source = path
 
     const applyLocal = async () => {
@@ -619,7 +680,7 @@ export default function App() {
         await putNote(restored)
       }
       replaceEntries((prev) => prev.map((e) => localPaths.includes(e.path) ? { ...e, path: target } : e))
-      const nextOrigins = { ...origins }
+      const nextOrigins = { ...originsRef.current }
       localPaths.forEach((old) => { delete nextOrigins[old] })
       setOrigins(nextOrigins)
       void setMeta('trashOrigins', nextOrigins)
@@ -680,7 +741,7 @@ export default function App() {
       setNotes(notesRef.current)
       await dropNote(path)
       replaceEntries((prev) => prev.filter((e) => e.path !== path))
-      const nextOrigins = { ...origins }
+      const nextOrigins = { ...originsRef.current }
       delete nextOrigins[path]
       setOrigins(nextOrigins)
       void setMeta('trashOrigins', nextOrigins)
@@ -701,11 +762,25 @@ export default function App() {
   }
 
   async function exportAll() {
+    // Make sure the local cache matches the server before zipping, so the
+    // export is a complete backup rather than "whatever this device has".
+    if (navigator.onLine && tokenRef.current) await refreshTree()
+    const { default: JSZip } = await import('jszip')
     const zip = new JSZip()
-    for (const note of notesRef.current) {
-      if (note.path.startsWith('.trash/')) continue
+    const exportNotes = notesRef.current.filter((n) => !n.path.startsWith('.trash/'))
+    const assetPaths = new Set<string>()
+    for (const note of exportNotes) {
       zip.file(note.path, note.content)
+      for (const match of note.content.matchAll(/\((\.assets\/[^)\s]+)\)/g)) assetPaths.add(match[1])
     }
+    let failedAssets = 0
+    await Promise.all([...assetPaths].map(async (assetPath) => {
+      try {
+        zip.file(assetPath, await api.getAssetBlob(assetPath))
+      } catch {
+        failedAssets++
+      }
+    }))
     const blob = await zip.generateAsync({ type: 'blob' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -713,20 +788,10 @@ export default function App() {
     a.download = `quiet-notes-${new Date().toISOString().slice(0, 10)}.zip`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    notify('已导出全部笔记')
+    notify(failedAssets ? `已导出全部笔记（${failedAssets} 个附件下载失败）` : '已导出全部笔记')
   }
 
   /* ---------- global events ---------- */
-
-  useEffect(() => {
-    const el = document.documentElement
-    el.dataset.theme = theme
-    el.dataset.mode = mode
-    try {
-      localStorage.setItem('quiet-notes.theme', theme)
-      localStorage.setItem('quiet-notes.mode', mode)
-    } catch { /* storage disabled */ }
-  }, [theme, mode])
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -782,7 +847,7 @@ export default function App() {
   const activeNote = selectedPath ? notes.find((n) => n.path === selectedPath) || null : null
   let status: SyncState = 'synced'
   if (activeNote) {
-    if (conflict?.mine.path === selectedPath) status = 'conflict'
+    if (conflict?.mine.path === selectedPath || dismissedConflict?.mine.path === selectedPath) status = 'conflict'
     else if (syncingSet.has(activeNote.path)) status = 'syncing'
     else if (activeNote.pending) status = 'pending'
     else if (activeNote.dirty) status = 'dirty'
@@ -823,7 +888,7 @@ export default function App() {
         onClose={() => setSidebarOpen(false)}
       />
 
-      <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开侧栏">☰</button>
+      <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开侧栏"><Menu size={20} /></button>
 
       {trashOpen ? (
         <TrashView
@@ -881,11 +946,13 @@ export default function App() {
       )}
 
       {searchOpen && (
+        <Suspense fallback={null}>
         <SearchDialog
           notes={notes}
           onClose={() => setSearchOpen(false)}
           onOpen={(p) => { selectNote(p); setSearchOpen(false) }}
         />
+        </Suspense>
       )}
 
       {conflict && (
@@ -893,7 +960,7 @@ export default function App() {
           mine={conflict.mine}
           theirs={conflict.theirs}
           onResolve={(choice, merged) => void resolveConflict(choice, merged)}
-          onClose={() => setConflict(null)}
+          onClose={() => { setDismissedConflict(conflict); setConflict(null); notify('冲突已暂存，保存前需要先处理') }}
         />
       )}
 
@@ -939,7 +1006,22 @@ export default function App() {
         </div>
       )}
 
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              className="toast-action"
+              onClick={() => {
+                dismissToast()
+                toast.onAction?.()
+              }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

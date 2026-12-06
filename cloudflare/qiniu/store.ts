@@ -17,6 +17,7 @@
  * Qiniu does not implement conditional writes, so the compare-and-set below
  * has the same small race window as the Node filesystem store.
  */
+import { invalid } from '../../shared/errors'
 import {
   ASSETS_DIR,
   NOTE_EXT,
@@ -159,10 +160,10 @@ function visiblePath(path: string): boolean {
 function assetKey(name: string): string {
   const parts = name.split('/')
   if (parts[0] === ASSETS_DIR) {
-    if (parts.length !== 2) throw new Error('资产路径无效')
+    if (parts.length !== 2) throw invalid('资产路径无效')
     return `${ASSETS_DIR}/${parts[1]}`
   }
-  if (parts.length !== 1) throw new Error('资产名不能包含路径')
+  if (parts.length !== 1) throw invalid('资产名不能包含路径')
   return `${ASSETS_DIR}/${parts[0]}`
 }
 
@@ -176,7 +177,7 @@ function validAssetName(name: string): boolean {
 function assertNotePath(path: string): string {
   const normalized = normalizePath(path)
   if (!normalized.toLowerCase().endsWith(NOTE_EXT)) {
-    throw new Error('笔记路径必须以 .md 结尾')
+    throw invalid('笔记路径必须以 .md 结尾')
   }
   return normalized
 }
@@ -198,6 +199,9 @@ const MIME_EXT: Record<string, string[]> = {
 }
 
 export class QiniuStore implements NoteStore {
+  /** Folder markers already confirmed/created by this process; avoids a HEAD per level per save. */
+  private readonly knownFolders = new Set<string>()
+
   constructor(
     private readonly s3: S3Config,
     private readonly qiniu: QiniuCredentials,
@@ -379,8 +383,10 @@ export class QiniuStore implements NoteStore {
   // ------------------------------------------------------------- helpers
 
   private async putEmpty(key: string, contentType = R2_FOLDER_CT): Promise<void> {
-    if (await this.head(key)) return
+    if (this.knownFolders.has(key)) return
+    if (await this.head(key)) { this.knownFolders.add(key); return }
     await this.put(key, new Uint8Array(0), contentType)
+    this.knownFolders.add(key)
   }
 
   /** Ensure ancestors exist so the sidebar can show folders for nested notes. */
@@ -453,9 +459,9 @@ export class QiniuStore implements NoteStore {
 
   async write(req: SyncRequest): Promise<SyncResponse> {
     const path = assertNotePath(req.path)
-    if (typeof req.content !== 'string') throw new Error('笔记内容必须是字符串')
+    if (typeof req.content !== 'string') throw invalid('笔记内容必须是字符串')
     const bytes = encoder.encode(req.content)
-    if (bytes.byteLength > MAX_NOTE_BYTES) throw new Error('笔记内容过大')
+    if (bytes.byteLength > MAX_NOTE_BYTES) throw invalid('笔记内容过大')
 
     const current = await this.head(path)
     const baseVersion = req.baseVersion || ''
@@ -466,11 +472,16 @@ export class QiniuStore implements NoteStore {
       return this.conflict(path)
     }
 
+    // Validate every attachment before touching storage, and upload assets
+    // before the note body so a failed save never leaves the note pointing at
+    // missing files (mirrors the filesystem store's ordering).
+    const prepared = (req.assets ?? []).map((asset) => this.prepareAsset(asset))
+    const assets: string[] = []
+    for (const item of prepared) assets.push(await this.putPreparedAsset(item))
+
     await this.ensureParents(path)
     const version = await this.put(path, bytes, 'text/markdown; charset=utf-8')
     const mtime = Date.now()
-    const assets: string[] = []
-    for (const asset of req.assets ?? []) assets.push(await this.putAsset(asset))
     return { note: { path, content: req.content, version, mtime }, assets }
   }
 
@@ -479,7 +490,7 @@ export class QiniuStore implements NoteStore {
     const existing = new Set((await this.list()).map((entry) => entry.path))
     const finalPath = uniquePath(path, existing)
     const result = await this.write({ path: finalPath, content: req.content ?? '', baseVersion: '' })
-    if ('error' in result) throw new Error('创建笔记失败：目标已存在')
+    if ('error' in result) throw invalid('创建笔记失败：目标已存在')
     return {
       path: finalPath,
       kind: 'note',
@@ -491,7 +502,7 @@ export class QiniuStore implements NoteStore {
 
   async mkdir(path: string): Promise<Entry> {
     const normalized = normalizePath(path)
-    if (await this.head(normalized)) throw new Error('目标路径不是文件夹')
+    if (await this.head(normalized)) throw invalid('目标路径不是文件夹')
     const key = folderKey(normalized)
     const existing = await this.head(key)
     const mtime = existing ? existing.mtime : Date.now()
@@ -504,35 +515,45 @@ export class QiniuStore implements NoteStore {
     const from = normalizePath(req.from)
     const to = normalizePath(req.to)
     if (from === to) return
-    if (to.startsWith(`${from}/`)) throw new Error('不能把文件夹移动到自身内部')
+    if (to.startsWith(`${from}/`)) throw invalid('不能把文件夹移动到自身内部')
     if ((await this.head(to)) || (await this.head(folderKey(to)))) {
-      throw new Error('目标已存在')
+      throw invalid('目标已存在')
     }
 
     const isFolder = !!(await this.head(folderKey(from)))
-    if (!isFolder && !(await this.head(from))) throw new Error('来源不存在')
+    if (!isFolder && !(await this.head(from))) throw invalid('来源不存在')
     const sourceKeys = isFolder
       ? (await this.listAll(folderKey(from))).map((obj) => obj.key)
       : [from]
 
     const pairs = sourceKeys.map((key) => ({ from: key, to: `${to}${key.slice(from.length)}` }))
     await this.moveKeys(pairs)
+    for (const known of [...this.knownFolders]) {
+      if (known === folderKey(from) || known.startsWith(folderKey(from))) this.knownFolders.delete(known)
+    }
     await this.ensureParents(to)
   }
 
   async remove(path: string, purge: boolean): Promise<void> {
     const target = normalizePath(path)
     if (target === TRASH_DIR || target.startsWith(`${TRASH_DIR}/`)) {
-      if (!purge) throw new Error('不能把回收站自身移入回收站')
+      if (!purge) throw invalid('不能把回收站自身移入回收站')
     }
     const isFolder = !!(await this.head(folderKey(target)))
     const keys = isFolder
       ? (await this.listAll(folderKey(target))).map((obj) => obj.key)
       : [target]
-    if (!isFolder && !(await this.head(target))) throw new Error('目标不存在')
+    if (!isFolder && !(await this.head(target))) throw invalid('目标不存在')
+
+    const forgetFolders = () => {
+      for (const known of [...this.knownFolders]) {
+        if (known === folderKey(target) || known.startsWith(folderKey(target))) this.knownFolders.delete(known)
+      }
+    }
 
     if (purge) {
       await this.deleteKeys(keys)
+      forgetFolders()
       return
     }
 
@@ -547,13 +568,14 @@ export class QiniuStore implements NoteStore {
       dest = `${TRASH_DIR}/${stamp}-${i}-${name}`
     }
     await this.moveKeys(keys.map((key) => ({ from: key, to: `${dest}${key.slice(target.length)}` })))
+    forgetFolders()
   }
 
-  async putAsset(asset: AssetUpload): Promise<string> {
-    if (!asset || typeof asset.data !== 'string') throw new Error('附件数据无效')
+  private prepareAsset(asset: AssetUpload): { key: string; bytes: Uint8Array; mime: string } {
+    if (!asset || typeof asset.data !== 'string') throw invalid('附件数据无效')
     const mime = String(asset.mime ?? '').toLowerCase()
     const allowedExt = MIME_EXT[mime]
-    if (!allowedExt) throw new Error('不支持的附件类型')
+    if (!allowedExt) throw invalid('不支持的附件类型')
 
     const clean = asset.data.replace(/\s/g, '')
     const urlSafe = clean.replace(/-/g, '+').replace(/_/g, '/')
@@ -562,31 +584,45 @@ export class QiniuStore implements NoteStore {
     try {
       bytes = decodeBase64(padded)
     } catch {
-      throw new Error('附件数据不是合法的 base64')
+      throw invalid('附件数据不是合法的 base64')
     }
     const canonical = bytesToBase64(bytes).replace(/=+$/, '')
-    if (canonical !== urlSafe.replace(/=+$/, '')) throw new Error('附件数据不是合法的 base64')
-    if (bytes.length === 0) throw new Error('附件内容为空')
-    if (bytes.length > MAX_ASSET_BYTES) throw new Error('附件超过 8MB 限制')
+    if (canonical !== urlSafe.replace(/=+$/, '')) throw invalid('附件数据不是合法的 base64')
+    if (bytes.length === 0) throw invalid('附件内容为空')
+    if (bytes.length > MAX_ASSET_BYTES) throw invalid('附件超过 8MB 限制')
 
     const name = typeof asset.name === 'string' ? asset.name : ''
     let key: string
     if (!name) {
       key = `${ASSETS_DIR}/${Date.now()}-${randomHex(8)}.${allowedExt[0]}`
     } else {
-      if (!validAssetName(name)) throw new Error('附件名非法：必须是 1–120 字符的纯文件名')
+      if (!validAssetName(name)) throw invalid('附件名非法：必须是 1–120 字符的纯文件名')
       const ext = name.slice(name.lastIndexOf('.') + 1).toLowerCase()
-      if (!allowedExt.includes(ext)) throw new Error(`附件扩展名与 MIME 不匹配：${mime}`)
+      if (!allowedExt.includes(ext)) throw invalid(`附件扩展名与 MIME 不匹配：${mime}`)
       key = `${ASSETS_DIR}/${name}`
     }
-    await this.put(key, bytes, mime)
-    return key
+    return { key, bytes, mime }
+  }
+
+  private async putPreparedAsset(item: { key: string; bytes: Uint8Array; mime: string }): Promise<string> {
+    await this.put(item.key, item.bytes, item.mime)
+    return item.key
+  }
+
+  async putAsset(asset: AssetUpload): Promise<string> {
+    return this.putPreparedAsset(this.prepareAsset(asset))
   }
 
   async readAsset(name: string): Promise<{ data: Uint8Array; mime: string } | null> {
     const obj = await this.get(assetKey(name))
     if (!obj) return null
     return { data: obj.bytes, mime: obj.contentType || 'application/octet-stream' }
+  }
+
+  async ping(): Promise<void> {
+    // Any HTTP response (including 404 for a missing marker) proves the
+    // storage service is reachable; only a thrown error means it is down.
+    await this.head(folderKey(TRASH_DIR))
   }
 
   /**

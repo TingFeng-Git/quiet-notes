@@ -103,6 +103,24 @@ describe('QiniuStore notes', () => {
     expect((await store.list()).some((entry) => entry.path === trashed!.path)).toBe(false)
   })
 
+  it('validation failures carry statusCode 400 (shared HTTP contract)', async () => {
+    const store = makeStore()
+    await expect(store.move({ from: '不存在.md', to: 'x.md' })).rejects.toMatchObject({ statusCode: 400 })
+    await expect(store.remove('不存在.md', false)).rejects.toMatchObject({ statusCode: 400 })
+    await expect(store.write({ path: 'a.txt', content: 'x', baseVersion: '' })).rejects.toMatchObject({ statusCode: 400 })
+  })
+
+  it('an invalid attachment rejects the save before the note is written', async () => {
+    const store = makeStore()
+    await expect(store.write({
+      path: '带图.md',
+      content: 'x',
+      baseVersion: '',
+      assets: [{ name: 'evil.svg', data: Buffer.from('x').toString('base64'), mime: 'image/png' }],
+    })).rejects.toMatchObject({ statusCode: 400 })
+    expect(await store.read('带图.md')).toBeNull()
+  })
+
   it('cleans up only expired trash entries', async () => {
     const store = makeStore()
     const now = Date.now()

@@ -27,8 +27,22 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        // Keep the heavy editor bundle (and its code-split language chunks)
+        // out of the precache so it does not defeat lazy loading; the
+        // runtime cache below stores them after first use.
+        globIgnores: ['assets/EditorPane-*.js', 'assets/EditorPane-*.css', 'assets/dist-*.js'],
         navigateFallback: '/index.html',
-        runtimeCaching: [],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\//,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'quiet-assets-v1',
+              expiration: { maxEntries: 250, maxAgeSeconds: 365 * 24 * 60 * 60 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
+        ],
       },
     }),
   ],

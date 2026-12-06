@@ -38,12 +38,13 @@ npm run dev               # 后端 3000 + Vite 5173，/api 自动代理
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `NOTES_PASSWORD` | `quietnotes` | 登录密码，**部署到公网前必须修改** |
+| `NOTES_PASSWORD` | `quietnotes`（仅开发） | 登录密码；`NODE_ENV=production` 且未设置时服务拒绝启动 |
 | `VAULT_PATH` | `/data/workspace/mynotes-vault` | 笔记库目录，请放在持久卷上 |
 | `PORT` | `3000` | 服务端口 |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `TRASH_RETENTION_DAYS` | `30` | 回收站自动清理天数；`0` 表示永不自动删除 |
-| `NODE_ENV` | - | `production` 时同时服务 `dist/` 静态文件 |
+| `NODE_ENV` | - | `production` 时同时服务 `dist/` 静态文件（且必须设 `NOTES_PASSWORD`） |
+| `QINIU_ACCESS_KEY` 等 | - | 七牛凭据三件套齐全时启用七牛后端，见下方部署说明 |
 
 ## 同步规则
 
@@ -72,13 +73,13 @@ NOTES_PASSWORD='换成你的密码' docker compose up -d --build
 
 笔记落在 `./vault`，删除容器不会删除笔记。
 
-### Cloudflare Workers + R2 / 七牛云（免费额度）
+### 七牛云 Kodo 后端（当前生产部署）
 
-见 [`cloudflare/README.md`](cloudflare/README.md)。两种后端都可用：R2（需要开通 R2 订阅）或七牛云 Kodo（实名即可，不需要绑卡；通过 S3 兼容接口读写）。架构是 Worker + 对象存储（笔记仍是 `.md` 对象），API 与本地版一致，前端不需要改。免费额度：Workers 10 万请求/天；R2 10 GB-月，或七牛 10 GB 存储 / 10 万次写 / 100 万次读每月；手动保存的频率远低于额度。
+同时设置 `QINIU_ACCESS_KEY`、`QINIU_SECRET_KEY`、`QINIU_BUCKET` 后，Node 服务改用七牛桶存储（笔记仍是 `.md` 对象，经 S3 兼容接口读写，批量移动/删除走七牛原生 batch API）；只设置其中部分时仍回落到本地文件目录。可选：`QINIU_REGION`（默认 cn-east-1）、`QINIU_S3_BUCKET`（S3 空间名与桶名不同时）、`QINIU_ENDPOINT`。免费额度：10 GB 存储 / 10 万次写 / 100 万次读每月，手动保存远低于此。
 
 ### HTTPS
 
-PWA 安装、Android 浏览器部分能力需要 HTTPS。生产环境建议用 Caddy/Nginx 反向代理并签发证书；Cloudflare 版本自带 HTTPS。
+PWA 安装、Android 浏览器部分能力需要 HTTPS。生产环境建议用 Caddy/Nginx 反向代理并签发证书，或部署在自带 HTTPS 的 PaaS 上。
 
 ## 目录结构
 
@@ -86,7 +87,7 @@ PWA 安装、Android 浏览器部分能力需要 HTTPS。生产环境建议用 C
 shared/       前后端共享类型、路径工具
 server/       Fastify + 文件系统 NoteStore
 src/          React 前端（Milkdown / Dexie / MiniSearch）
-cloudflare/   Worker + R2 适配器（可选）
+cloudflare/qiniu/  七牛 Kodo 存储实现（Node 服务在用）
 tests/        后端集成测试与路径测试
 docs/         设计说明
 scripts/      校验脚本
@@ -95,7 +96,7 @@ scripts/      校验脚本
 ## 测试
 
 ```bash
-npm test          # 30 个后端集成/单元测试
+npm test          # 后端集成 + 七牛单元 + 前端工具测试
 npm run typecheck # 全量 TypeScript 检查
 npm run build     # 生产构建
 ./scripts/verify.sh
@@ -108,7 +109,7 @@ npm run build     # 生产构建
 - 首版不做实时协同与字符级 CRDT 合并；同一篇笔记两端都保存时走冲突副本流程。
 - 搜索在浏览器本地对已缓存笔记做全文检索，首次打开需要把笔记同步到本地。
 - 附件通过保存动作上传，未保存前以 data URL 留在正文里。
-- 文件夹的彻底删除/恢复、离线重命名尚未接入。
+- 文件夹删除进回收站后按单篇还原（原位置记录保存在本机，换设备恢复回到根目录）；文件夹离线重命名尚未接入。
 - 百万字级性能不是目标；这是浏览器应用，适合个人笔记规模。
 
 ## License

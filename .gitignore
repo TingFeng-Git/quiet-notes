@@ -10,3 +10,5 @@ coverage/
 .wrangler/
 
 .dev.vars
+
+tsconfig.tsbuildinfo

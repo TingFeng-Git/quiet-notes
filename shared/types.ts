@@ -93,6 +93,8 @@ export interface NoteStore {
   remove(path: string, purge: boolean): Promise<void>
   putAsset(asset: AssetUpload): Promise<string>
   readAsset(name: string): Promise<{ data: Uint8Array; mime: string } | null>
+  /** Liveness probe for the backing storage; optional for minimal fakes. */
+  ping?(): Promise<void>
 }
 
 export const API_VERSION = '1'
