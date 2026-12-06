@@ -1,7 +1,8 @@
 /** Fastify HTTP layer for the NoteStore. */
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { lstat, readFile } from 'node:fs/promises'
-import { gzipSync } from 'node:zlib'
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { extname, resolve, sep } from 'node:path'
 import { API_VERSION, type AssetUpload, type NoteStore } from '../shared/types'
 import { checkPassword, extractToken, signToken, verifyToken } from './auth'
@@ -62,7 +63,7 @@ function inside(target: string, root: string): boolean {
 
 function cacheControlFor(rel: string): string {
   const base = rel.split('/').pop() ?? rel
-  if (rel === 'index.html' || base === 'sw.js' || base === 'registerSW.js' || base === 'manifest.webmanifest') {
+  if (rel === 'index.html' || base === 'sw.js' || base === 'registerSW.js' || base === 'manifest.webmanifest' || base === 'theme-init.js') {
     return 'no-cache'
   }
   // Vite emits content-hashed file names under /assets/ — safe to pin forever.
@@ -105,12 +106,13 @@ async function serveDist(distDir: string, pathname: string): Promise<{ data: Buf
 }
 
 export function buildApp(store: NoteStore, config: Config): FastifyInstance {
-  // Notes can be up to 4MB and base64 attachments up to 8MB (~11MB on the wire);
-  // 32MB leaves room for a few images in one save without inviting abuse.
+  // Notes can be up to 4MB and base64 attachments up to 8MB (~11MB on the
+  // wire) each; a save may batch several images, so keep generous headroom.
   const app = Fastify({
     logger: config.isProduction ? { level: 'info' } : false,
-    bodyLimit: 32 * 1024 * 1024,
+    bodyLimit: 64 * 1024 * 1024,
   })
+  const gzipAsync = promisify(gzip)
   // Baseline security headers on every response, plus gzip for buffered
   // text payloads (all of ours are buffered). Done by hand because
   // @fastify/compress's global hook does not apply to routes defined
@@ -137,7 +139,7 @@ export function buildApp(store: NoteStore, config: Config): FastifyInstance {
       reply.header('Content-Encoding', 'gzip')
       reply.header('Vary', 'Accept-Encoding')
       reply.removeHeader('content-length')
-      return gzipSync(buffer)
+      return gzipAsync(buffer)
     }
     return payload
   })
@@ -148,7 +150,8 @@ export function buildApp(store: NoteStore, config: Config): FastifyInstance {
     const now = Date.now()
     const recent = (loginFailures.get(ip) ?? []).filter((t) => now - t < 60_000)
     if (recent.length >= 10) { loginFailures.set(ip, recent); return true }
-    loginFailures.set(ip, recent)
+    if (recent.length === 0) loginFailures.delete(ip)
+    else loginFailures.set(ip, recent)
     return false
   }
   function recordLoginFailure(ip: string): void {
@@ -188,7 +191,12 @@ export function buildApp(store: NoteStore, config: Config): FastifyInstance {
 
   app.get('/api/health', async (_request, reply) => {
     try {
-      await store.ping?.()
+      await Promise.race([
+        store.ping?.() ?? Promise.resolve(),
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('storage ping timeout')), 3000).unref()
+        }),
+      ])
     } catch {
       return reply.code(503).send({ ok: false, version: API_VERSION })
     }

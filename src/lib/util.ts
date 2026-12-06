@@ -42,9 +42,12 @@ export function extractAssets(markdown: string): {
   content: string
   assets: AssetUpload[]
   placeholders: string[]
+  /** Original data URLs, parallel to `placeholders`, so the saved result can be mapped back onto editor content that still holds the data URLs. */
+  dataUrls: string[]
 } {
   const assets: AssetUpload[] = []
   const placeholders: string[] = []
+  const dataUrls: string[] = []
   const used = new Set<string>()
   const content = markdown.replace(
     /data:image\/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)/g,
@@ -60,11 +63,12 @@ export function extractAssets(markdown: string): {
       } while (used.has(name))
       used.add(name)
       placeholders.push(`.assets/${name}`)
+      dataUrls.push(match)
       assets.push({ name, data: data.replace(/\s+/g, ''), mime: type.mime })
       return placeholders[placeholders.length - 1]
     },
   )
-  return { content, assets, placeholders }
+  return { content, assets, placeholders, dataUrls }
 }
 
 export function downloadText(filename: string, text: string, mime = 'text/markdown;charset=utf-8'): void {

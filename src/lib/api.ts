@@ -62,17 +62,15 @@ function messageOf(body: unknown, fallback: string): string {
 }
 
 async function fetchWithTimeout(path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    return await fetch(`/api${path}`, { ...init, signal: controller.signal })
+    // AbortSignal.timeout stays linked to the response body stream, so the
+    // deadline covers body downloads too, not just response headers.
+    return await fetch(`/api${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) })
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
       throw new ApiError(0, '请求超时，请检查网络后重试')
     }
     throw new ApiError(0, '网络连接失败')
-  } finally {
-    window.clearTimeout(timer)
   }
 }
 

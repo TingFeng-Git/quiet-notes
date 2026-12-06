@@ -1,17 +1,21 @@
 import type { NoteRecord } from './db'
 
 /** Replace data-URL placeholders with the server paths returned for them. */
+export function replacePairs(content: string, froms: string[], tos: string[]): string {
+  let out = content
+  froms.forEach((from, i) => {
+    const to = tos[i]
+    if (from && to) out = out.split(from).join(to)
+  })
+  return out
+}
+
 export function applyAssetPlaceholders(
   content: string,
   placeholders: string[],
   assets: string[],
 ): string {
-  let out = content
-  placeholders.forEach((placeholder, i) => {
-    const remote = assets[i]
-    if (remote) out = out.split(placeholder).join(remote)
-  })
-  return out
+  return replacePairs(content, placeholders, assets)
 }
 
 /**
