@@ -531,6 +531,7 @@ export class FileStore implements NoteStore {
             const ageTime = deletedAt ?? (await fs.stat(abs)).mtimeMs
             if (ageTime < cutoff) {
               await fs.rm(abs, { force: true })
+              this.hashCache.delete(rel)
               removed++
             }
           }

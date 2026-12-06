@@ -30,7 +30,10 @@ export default defineConfig({
         // Keep the heavy editor bundle (and its code-split language chunks)
         // out of the precache so it does not defeat lazy loading; the
         // runtime cache below stores them after first use.
-        globIgnores: ['assets/EditorPane-*.js', 'assets/EditorPane-*.css', 'assets/dist-*.js'],
+        globIgnores: [
+          'assets/EditorPane-*.js', 'assets/EditorPane-*.css', 'assets/dist-*.js',
+          'assets/SearchDialog-*.js', 'assets/jszip.min-*.js', 'assets/KaTeX_*.woff2',
+        ],
         navigateFallback: '/index.html',
         runtimeCaching: [
           {

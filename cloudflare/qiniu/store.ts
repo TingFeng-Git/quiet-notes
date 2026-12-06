@@ -174,8 +174,16 @@ function validAssetName(name: string): boolean {
   return name.lastIndexOf('.') > 0
 }
 
+function normalizeKey(input: string): string {
+  try {
+    return normalizePath(input)
+  } catch (err) {
+    throw invalid(err instanceof Error ? err.message : '路径不合法')
+  }
+}
+
 function assertNotePath(path: string): string {
-  const normalized = normalizePath(path)
+  const normalized = normalizeKey(path)
   if (!normalized.toLowerCase().endsWith(NOTE_EXT)) {
     throw invalid('笔记路径必须以 .md 结尾')
   }
@@ -501,7 +509,7 @@ export class QiniuStore implements NoteStore {
   }
 
   async mkdir(path: string): Promise<Entry> {
-    const normalized = normalizePath(path)
+    const normalized = normalizeKey(path)
     if (await this.head(normalized)) throw invalid('目标路径不是文件夹')
     const key = folderKey(normalized)
     const existing = await this.head(key)
@@ -512,8 +520,8 @@ export class QiniuStore implements NoteStore {
   }
 
   async move(req: MoveRequest): Promise<void> {
-    const from = normalizePath(req.from)
-    const to = normalizePath(req.to)
+    const from = normalizeKey(req.from)
+    const to = normalizeKey(req.to)
     if (from === to) return
     if (to.startsWith(`${from}/`)) throw invalid('不能把文件夹移动到自身内部')
     if ((await this.head(to)) || (await this.head(folderKey(to)))) {
@@ -535,7 +543,7 @@ export class QiniuStore implements NoteStore {
   }
 
   async remove(path: string, purge: boolean): Promise<void> {
-    const target = normalizePath(path)
+    const target = normalizeKey(path)
     if (target === TRASH_DIR || target.startsWith(`${TRASH_DIR}/`)) {
       if (!purge) throw invalid('不能把回收站自身移入回收站')
     }

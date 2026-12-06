@@ -108,6 +108,7 @@ describe('QiniuStore notes', () => {
     await expect(store.move({ from: '不存在.md', to: 'x.md' })).rejects.toMatchObject({ statusCode: 400 })
     await expect(store.remove('不存在.md', false)).rejects.toMatchObject({ statusCode: 400 })
     await expect(store.write({ path: 'a.txt', content: 'x', baseVersion: '' })).rejects.toMatchObject({ statusCode: 400 })
+    await expect(store.read('../evil.md')).rejects.toMatchObject({ statusCode: 400 })
   })
 
   it('an invalid attachment rejects the save before the note is written', async () => {

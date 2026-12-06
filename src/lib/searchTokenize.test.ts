@@ -21,3 +21,10 @@ describe('tokenizeCjk', () => {
     expect(tokenizeCjk('读书，笔记。')).toContain('读书')
   })
 })
+
+describe('tokenizeCjk unicode words', () => {
+  it('keeps non-Latin/Latin-script words searchable', () => {
+    expect(tokenizeCjk('Αλφα βήτα')).toContain('αλφα')
+    expect(tokenizeCjk('café résumé')).toContain('café')
+  })
+})

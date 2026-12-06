@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NoteRecord } from './db'
-import { applyAssetPlaceholders, mergeAfterSave } from './syncMerge'
+import { applyAssetPlaceholders, mergeAfterSave, replacePairs } from './syncMerge'
 
 function rec(content: string): NoteRecord {
   return { path: 'a.md', content, version: 'v1', mtime: 1, dirty: 1, pending: 0, updatedAt: 1 }
@@ -26,5 +26,13 @@ describe('mergeAfterSave', () => {
     expect(saved.content).toBe('hello world')
     expect(saved.dirty).toBe(1)
     expect(saved.version).toBe('v2')
+  })
+})
+
+describe('replacePairs with data URLs', () => {
+  it('maps the data URL held by editor content onto the stored asset path', () => {
+    const dataUrl = 'data:image/png;base64,aGk='
+    const content = `before ![x](${dataUrl}) after`
+    expect(replacePairs(content, [dataUrl], ['.assets/real.png'])).toBe('before ![x](.assets/real.png) after')
   })
 })

@@ -39,7 +39,7 @@ export function tokenizeCjk(text: string): string[] {
     if (isCjk(raw)) {
       flushWord()
       cjkRun += raw
-    } else if (/[a-z0-9]/.test(raw)) {
+    } else if (/[\p{L}\p{N}]/u.test(raw)) {
       flushCjk()
       word += raw
     } else {

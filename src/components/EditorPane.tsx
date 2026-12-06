@@ -222,6 +222,9 @@ export function EditorPane(props: Props) {
           return
         }
         if (applyingRef.current) return
+        // Accepted user edits become the new synced baseline, otherwise a
+        // later revert to the originally loaded text would be swallowed.
+        syncedContentRef.current = markdown
         onChangeRef.current(path, markdown)
       })
       listener.selectionUpdated((_ctx, selection) => {

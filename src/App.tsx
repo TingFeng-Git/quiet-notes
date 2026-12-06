@@ -15,7 +15,7 @@ import {
   type NoteRecord,
 } from './lib/db'
 import { downloadText, extractAssets, formatTime, isComposing, shiftPath } from './lib/util'
-import { applyAssetPlaceholders, mergeAfterSave } from './lib/syncMerge'
+import { applyAssetPlaceholders, mergeAfterSave, replacePairs } from './lib/syncMerge'
 import { useTheme } from './hooks/useTheme'
 import { useToast } from './hooks/useToast'
 import { Login } from './components/Login'
@@ -53,6 +53,7 @@ export default function App() {
   const [fieldValue, setFieldValue] = useState('')
   const [conflict, setConflict] = useState<ConflictState | null>(null)
   const [dismissedConflict, setDismissedConflict] = useState<ConflictState | null>(null)
+  const dismissedConflictRef = useRef<ConflictState | null>(null)
   const [syncingSet, setSyncingSet] = useState<Set<string>>(() => new Set())
   const [remoteSet, setRemoteSet] = useState<Set<string>>(() => new Set())
   const [bumps, setBumps] = useState<Record<string, number>>({})
@@ -74,6 +75,7 @@ export default function App() {
   tokenRef.current = token
   selectedRef.current = selectedPath
   originsRef.current = origins
+  dismissedConflictRef.current = dismissedConflict
 
   function replaceNote(note: NoteRecord) {
     setNotes((prev) => {
@@ -167,8 +169,9 @@ export default function App() {
       // Reconcile remote deletions: a locally clean, synced note that no
       // longer exists remotely was deleted (or renamed away) on another
       // device — drop the local copy instead of resurrecting it on save.
-      const removedLocal = notesRef.current.filter(
-        (n) => !n.path.startsWith('.') && n.version !== '' && !n.dirty && !n.pending && !remotePaths.has(n.path),
+      const removedLocal = remotePaths.size === 0 ? [] : notesRef.current.filter(
+        (n) => !n.path.startsWith('.') && n.version !== '' && !n.dirty && !n.pending
+          && !syncingRef.current.has(n.path) && !remotePaths.has(n.path),
       )
       if (removedLocal.length) {
         const removedPaths = new Set(removedLocal.map((n) => n.path))
@@ -259,9 +262,12 @@ export default function App() {
     const note = notesRef.current.find((n) => n.path === path)
     if (!note || syncingRef.current.has(path)) return
     // A dismissed conflict must be resolved explicitly; a plain save would
-    // silently overwrite the cloud version it already rebased onto.
-    if (dismissedConflict && dismissedConflict.mine.path === path) {
-      setConflict(dismissedConflict)
+    // silently overwrite the cloud version it already rebased onto. Check
+    // the ref (not state) so stale closures in long-lived event handlers
+    // still see it, and refresh `mine` so typing after dismissal is kept.
+    const dismissed = dismissedConflictRef.current
+    if (dismissed && dismissed.mine.path === path) {
+      setConflict({ mine: note, theirs: dismissed.theirs })
       setDismissedConflict(null)
       notify('请先处理同步冲突，再保存')
       return
@@ -278,7 +284,7 @@ export default function App() {
     syncingRef.current.add(path)
     setSyncingSet(new Set(syncingRef.current))
     try {
-      const { content, assets, placeholders } = extractAssets(note.content)
+      const { content, assets, placeholders, dataUrls } = extractAssets(note.content)
       const res = await api.sync({
         path,
         content,
@@ -294,13 +300,16 @@ export default function App() {
           ...notesRef.current.map((n) => n.path),
         ])
         const copyPath = uniquePath(notePath(parentPath(path), `${titleFromPath(path)} (冲突 ${stamp})`), allPaths)
+        // The copy exists only locally until the user saves it as a new
+        // note: version '' + dirty keeps refreshTree's remote-deletion
+        // reconciliation from ever dropping this sole preserved copy.
         const copy: NoteRecord = {
           path: copyPath,
           content: theirs.content,
-          version: theirs.version,
+          version: '',
           mtime: theirs.mtime,
-          dirty: 0,
-          pending: 0,
+          dirty: 1,
+          pending: navigator.onLine ? 0 : 1,
           updatedAt: Date.now(),
         }
         await putNote(copy)
@@ -324,7 +333,9 @@ export default function App() {
       // Re-read the live record: the user may have kept typing while the
       // request was in flight, and that newer content must not be clobbered.
       const latestNow = notesRef.current.find((n) => n.path === path) ?? note
-      const mappedLatest = applyAssetPlaceholders(latestNow.content, placeholders, success.assets)
+      // Editor content holds data URLs, not the .assets/ placeholders used
+      // in the sent payload — map by data URL so the note converges clean.
+      const mappedLatest = replacePairs(latestNow.content, dataUrls, success.assets)
       const saved = mergeAfterSave(
         { ...latestNow, content: mappedLatest },
         finalContent,
@@ -370,8 +381,13 @@ export default function App() {
   async function resolveConflict(choice: 'mine' | 'cloud' | 'merge', merged?: string) {
     if (!conflict) return
     setDismissedConflict(null)
-    const { mine, theirs } = conflict
-    const path = mine.path
+    const { theirs } = conflict
+    const path = conflict.mine.path
+    // Rebuild from the live record: typing after the conflict was dismissed
+    // must survive resolution (the snapshot in `conflict.mine` may be stale).
+    const mine: NoteRecord = notesRef.current.find((n) => n.path === path)
+      ? { ...notesRef.current.find((n) => n.path === path)!, version: theirs.version }
+      : conflict.mine
     if (choice === 'cloud') {
       const next: NoteRecord = {
         ...mine,
@@ -646,12 +662,16 @@ export default function App() {
         (e) => e.kind === 'note' && e.path.startsWith('.trash/'),
       )
       const discovered: Record<string, string> = {}
+      const consumed = new Set<string>()
       for (const orig of originalPaths) {
         const rel = orig.startsWith(`${path}/`) ? orig.slice(path.length + 1) : orig.split('/').pop() || ''
         const candidates = trashEntries
-          .filter((e) => e.path.endsWith(`-${name}/${rel}`))
+          .filter((e) => !consumed.has(e.path) && e.path.endsWith(`-${name}/${rel}`))
           .sort((a, b) => Math.abs(a.mtime - stampApprox) - Math.abs(b.mtime - stampApprox))
-        if (candidates[0]) discovered[candidates[0].path] = orig
+        if (candidates[0]) {
+          discovered[candidates[0].path] = orig
+          consumed.add(candidates[0].path)
+        }
       }
       if (Object.keys(discovered).length) {
         const nextOrigins = { ...originsRef.current, ...discovered }
