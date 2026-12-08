@@ -38,6 +38,8 @@ function configFor(vaultPath: string, password = 'quietnotes'): Config {
     host: '127.0.0.1',
     isProduction: false,
     trashRetentionDays: 30,
+    assetGcDays: 0,
+    assetGcMaxDeletes: 500,
   }
 }
 

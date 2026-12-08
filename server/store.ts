@@ -2,6 +2,7 @@
 import { mkdirSync, promises as fs, realpathSync, type Dirent, type Stats } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
+import { isAssetPath } from '../shared/assets'
 import { invalid } from '../shared/errors'
 import {
   ASSETS_DIR,
@@ -13,6 +14,7 @@ import {
 import {
   MAX_ASSET_BYTES,
   MAX_NOTE_BYTES,
+  type AssetInfo,
   type AssetUpload,
   type CreateRequest,
   type Entry,
@@ -615,5 +617,41 @@ export class FileStore implements NoteStore {
     }
     const mime = MIME_BY_EXT[extname(abs).toLowerCase()] ?? 'application/octet-stream'
     return { data: new Uint8Array(data), mime }
+  }
+
+  /** Regular files directly under `.assets/`; a missing directory means none. */
+  async listAssets(): Promise<AssetInfo[]> {
+    await this.ready
+    const dir = await this.safePath(ASSETS_DIR)
+    let dirents: Dirent[]
+    try {
+      dirents = await fs.readdir(dir, { withFileTypes: true })
+    } catch (err) {
+      if (isErrno(err, 'ENOENT')) return []
+      throw err
+    }
+    const assets: AssetInfo[] = []
+    for (const dirent of dirents) {
+      // Directories and symlinks are not assets.
+      if (!dirent.isFile()) continue
+      const rel = `${ASSETS_DIR}/${dirent.name}`
+      if (!isAssetPath(rel)) continue
+      const st = await fs.stat(await this.safePath(rel))
+      assets.push({ path: rel, size: st.size, mtime: Math.floor(st.mtimeMs) })
+    }
+    return assets
+  }
+
+  async deleteAssets(paths: string[]): Promise<void> {
+    await this.ready
+    // Validate the whole batch before deleting anything, so an invalid path
+    // cannot leave a partially applied request.
+    for (const path of paths) {
+      if (!isAssetPath(path)) throw invalid('资产路径无效')
+    }
+    for (const path of paths) {
+      // force:true treats an already missing file as deleted.
+      await fs.rm(await this.safePath(path), { force: true })
+    }
   }
 }

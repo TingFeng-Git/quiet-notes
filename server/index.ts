@@ -1,4 +1,5 @@
 import { buildApp } from './app'
+import { runAssetGc } from './assetsGc'
 import { loadConfig } from './config'
 import { qiniuStoreFromEnv } from './qiniu'
 import { FileStore } from './store'
@@ -17,6 +18,39 @@ async function runTrashCleanup(): Promise<void> {
   }
 }
 
+async function runAssetCleanup(): Promise<void> {
+  try {
+    const report = await runAssetGc(store, {
+      graceDays: config.assetGcDays,
+      dryRun: false,
+      maxDeletes: config.assetGcMaxDeletes,
+    })
+    if (report.errors.length > 0) {
+      console.error(`  附件清理中止: ${report.errors.join('; ')}`)
+      return
+    }
+    console.log(
+      `  附件清理: 扫描 ${report.scannedNotes} 篇笔记，删除 ${report.deletedAssets} 个孤儿附件`,
+    )
+  } catch (err) {
+    console.error('附件清理失败:', err)
+  }
+}
+
+let maintenanceRunning = false
+
+async function runMaintenance(): Promise<void> {
+  // A slow run must not overlap the next 6-hour tick.
+  if (maintenanceRunning) return
+  maintenanceRunning = true
+  try {
+    await runTrashCleanup()
+    if (config.assetGcDays > 0) await runAssetCleanup()
+  } finally {
+    maintenanceRunning = false
+  }
+}
+
 await runTrashCleanup()
 
 try {
@@ -30,7 +64,7 @@ try {
 }
 
 setInterval(() => {
-  void runTrashCleanup()
+  void runMaintenance()
 }, 6 * 60 * 60 * 1000).unref()
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

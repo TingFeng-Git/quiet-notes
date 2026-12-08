@@ -18,6 +18,7 @@ COPY --from=builder /app/dist ./dist
 COPY server ./server
 COPY shared ./shared
 COPY cloudflare/qiniu ./cloudflare/qiniu
+COPY scripts ./scripts
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

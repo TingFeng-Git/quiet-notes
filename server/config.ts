@@ -10,6 +10,10 @@ export interface Config {
   isProduction: boolean
   /** Days to keep trashed files before automatic deletion; 0 disables it. */
   trashRetentionDays: number
+  /** Grace period in days before an unreferenced asset may be deleted; 0 disables scheduled GC. */
+  assetGcDays: number
+  /** Upper bound on assets deleted per GC run. */
+  assetGcMaxDeletes: number
 }
 
 function readPort(raw: string | undefined): number {
@@ -17,10 +21,11 @@ function readPort(raw: string | undefined): number {
   return Number.isInteger(value) && value > 0 && value < 65536 ? value : 3000
 }
 
-function readRetentionDays(raw: string | undefined): number {
-  if (raw === undefined || !raw.trim()) return 30
+/** Read a non-negative integer (days or counts); invalid values fall back. */
+function readCount(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || !raw.trim()) return fallback
   const value = Number(raw)
-  return Number.isInteger(value) && value >= 0 ? value : 30
+  return Number.isInteger(value) && value >= 0 ? value : fallback
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -44,6 +49,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     host,
     isProduction,
-    trashRetentionDays: readRetentionDays(env.TRASH_RETENTION_DAYS),
+    trashRetentionDays: readCount(env.TRASH_RETENTION_DAYS, 30),
+    assetGcDays: readCount(env.ASSET_GC_DAYS, 0),
+    assetGcMaxDeletes: readCount(env.ASSET_GC_MAX_DELETES, 500),
   }
 }
