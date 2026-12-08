@@ -29,6 +29,15 @@ export interface AssetUpload {
   mime: string
 }
 
+export interface AssetInfo {
+  /** Vault-relative path, e.g. ".assets/2026-12-03-abc.png". */
+  path: string
+  /** Content length in bytes. */
+  size: number
+  /** Unix milliseconds. */
+  mtime: number
+}
+
 export interface SyncRequest {
   path: string
   content: string
@@ -93,6 +102,9 @@ export interface NoteStore {
   remove(path: string, purge: boolean): Promise<void>
   putAsset(asset: AssetUpload): Promise<string>
   readAsset(name: string): Promise<{ data: Uint8Array; mime: string } | null>
+  listAssets(): Promise<AssetInfo[]>
+  /** Idempotent: paths whose objects are already gone count as deleted. */
+  deleteAssets(paths: string[]): Promise<void>
   /** Liveness probe for the backing storage; optional for minimal fakes. */
   ping?(): Promise<void>
 }

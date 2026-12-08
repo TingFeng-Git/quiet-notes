@@ -175,4 +175,42 @@ describe('QiniuStore assets', () => {
       store.putAsset({ name: '../evil.png', data: 'aGk=', mime: 'image/png' }),
     ).rejects.toThrow('附件名非法')
   })
+
+  it('lists stored assets and deletes them idempotently', async () => {
+    const store = makeStore()
+    const a = await store.putAsset({ name: 'a.png', data: Buffer.from('a').toString('base64'), mime: 'image/png' })
+    const b = await store.putAsset({ name: 'bb.png', data: Buffer.from('bb').toString('base64'), mime: 'image/png' })
+
+    // Folder markers and nested keys are not assets.
+    kodo.objects.set('.assets/', {
+      bytes: new Uint8Array(0),
+      mtime: Date.now(),
+      contentType: 'application/x-directory',
+      etag: 'folder-marker',
+    })
+    kodo.objects.set('.assets/nested/c.png', {
+      bytes: new Uint8Array(1),
+      mtime: Date.now(),
+      contentType: 'image/png',
+      etag: 'nested',
+    })
+
+    const assets = await store.listAssets()
+    expect(assets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: a, size: 1 }),
+        expect.objectContaining({ path: b, size: 2 }),
+      ]),
+    )
+    expect(assets.map((asset) => asset.path).sort()).toEqual(['.assets/a.png', '.assets/bb.png'])
+
+    await store.deleteAssets([a])
+    expect((await store.listAssets()).map((asset) => asset.path)).toEqual(['.assets/bb.png'])
+    expect(kodo.objects.has(b)).toBe(true)
+    expect(kodo.objects.has(a)).toBe(false)
+
+    // Qiniu's 612 ("object not found") is tolerated.
+    await expect(store.deleteAssets(['.assets/missing.png'])).resolves.toBeUndefined()
+    await expect(store.deleteAssets(['.assets/../evil.png'])).rejects.toMatchObject({ statusCode: 400 })
+  })
 })

@@ -17,6 +17,7 @@
  * Qiniu does not implement conditional writes, so the compare-and-set below
  * has the same small race window as the Node filesystem store.
  */
+import { isAssetPath } from '../../shared/assets'
 import { invalid } from '../../shared/errors'
 import {
   ASSETS_DIR,
@@ -29,6 +30,7 @@ import {
 import {
   MAX_ASSET_BYTES,
   MAX_NOTE_BYTES,
+  type AssetInfo,
   type AssetUpload,
   type CreateRequest,
   type Entry,
@@ -343,8 +345,9 @@ export class QiniuStore implements NoteStore {
 
   // ------------------------------------------------------- native batch API
 
-  /** Run up to 1000 Qiniu batch ops (move/copy/delete) in one request. */
-  private async batch(ops: string[]): Promise<void> {
+  /** Run up to 1000 Qiniu batch ops (move/copy/delete) in one request.
+   * Per-op errors listed in `ignoreCodes` are treated as success. */
+  private async batch(ops: string[], ignoreCodes: number[] = []): Promise<void> {
     if (!ops.length) return
     for (let offset = 0; offset < ops.length; offset += BATCH_LIMIT) {
       const chunk = ops.slice(offset, offset + BATCH_LIMIT)
@@ -365,7 +368,9 @@ export class QiniuStore implements NoteStore {
         throw new Error(`批量操作失败（HTTP ${res.status}）：${await safeText(res)}`)
       }
       const results = (await res.json()) as Array<{ code?: number; data?: { error?: string }; error?: string }>
-      const failures = results.filter((item) => Number(item.code) !== 200)
+      const failures = results.filter(
+        (item) => Number(item.code) !== 200 && !ignoreCodes.includes(Number(item.code)),
+      )
       if (failures.length) {
         const detail = failures
           .slice(0, 3)
@@ -384,8 +389,8 @@ export class QiniuStore implements NoteStore {
     await this.batch(pairs.map((pair) => `/move/${this.entryOf(pair.from)}/${this.entryOf(pair.to)}`))
   }
 
-  private async deleteKeys(keys: string[]): Promise<void> {
-    await this.batch(keys.map((key) => `/delete/${this.entryOf(key)}`))
+  private async deleteKeys(keys: string[], ignoreCodes: number[] = []): Promise<void> {
+    await this.batch(keys.map((key) => `/delete/${this.entryOf(key)}`), ignoreCodes)
   }
 
   // ------------------------------------------------------------- helpers
@@ -625,6 +630,27 @@ export class QiniuStore implements NoteStore {
     const obj = await this.get(assetKey(name))
     if (!obj) return null
     return { data: obj.bytes, mime: obj.contentType || 'application/octet-stream' }
+  }
+
+  /** Objects directly under `.assets/`; folder markers and nested keys are not
+   * assets. Unlike list(), this deliberately includes the hidden directory. */
+  async listAssets(): Promise<AssetInfo[]> {
+    const objects = await this.listAll(`${ASSETS_DIR}/`)
+    const assets: AssetInfo[] = []
+    for (const obj of objects) {
+      if (obj.key.endsWith('/')) continue
+      if (!isAssetPath(obj.key)) continue
+      assets.push({ path: obj.key, size: obj.size, mtime: obj.mtime })
+    }
+    return assets
+  }
+
+  async deleteAssets(paths: string[]): Promise<void> {
+    for (const path of paths) {
+      if (!isAssetPath(path)) throw invalid('资产路径无效')
+    }
+    // Qiniu answers 612 for an object that is already gone.
+    await this.deleteKeys(paths, [612])
   }
 
   async ping(): Promise<void> {

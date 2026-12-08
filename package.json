@@ -11,7 +11,8 @@
     "start": "NODE_ENV=production tsx server/index.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc -b --pretty false"
+    "typecheck": "tsc -b --pretty false",
+    "assets:gc": "tsx scripts/assets-gc.ts"
   },
   "dependencies": {
     "@milkdown/crepe": "^7.23.1",
