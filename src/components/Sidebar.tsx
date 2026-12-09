@@ -7,6 +7,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Minus,
   Moon,
   PanelLeftClose,
   Plus,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { buildTree, type TreeNode } from '@shared/paths'
+import { EDITOR_FONT_DEFAULT, EDITOR_FONT_MAX, EDITOR_FONT_MIN } from '../lib/editorFontSize'
 import type { Entry } from '@shared/types'
 import type { ThemeName, ThemeMode } from '../types'
 
@@ -41,6 +43,8 @@ interface Props {
   onClose(): void
   /** Desktop only: collapse both side columns (same state as focus mode). */
   onToggleFocus(): void
+  editorFontSize: number
+  onEditorFontSize(size: number): void
 }
 
 /** A folder is only visible when every ancestor is expanded. */
@@ -172,7 +176,7 @@ function FolderBranch({
 export function Sidebar(props: Props) {
   const {
     entries, folder, selectedPath, trashOpen, theme, mode, dirtyCount, pendingCount,
-    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose, onToggleFocus,
+    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose, onToggleFocus, editorFontSize, onEditorFontSize,
   } = props
   const tree = useMemo(() => buildTree(entries), [entries])
   const virtualRoot = tree.find((node) => node.path === '')
@@ -290,6 +294,37 @@ export function Sidebar(props: Props) {
           >
             {mode === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
+        </div>
+        <div className="font-size-row">
+          <span className="font-size-label">正文字号</span>
+          <div className="font-size-stepper">
+            <button
+              className="icon-btn font-size-btn"
+              disabled={editorFontSize <= EDITOR_FONT_MIN}
+              onClick={() => onEditorFontSize(editorFontSize - 1)}
+              title="减小字号"
+              aria-label="减小字号"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              className="font-size-value"
+              onClick={() => onEditorFontSize(EDITOR_FONT_DEFAULT)}
+              title="重置字号"
+              aria-label="重置字号"
+            >
+              {editorFontSize}px
+            </button>
+            <button
+              className="icon-btn font-size-btn"
+              disabled={editorFontSize >= EDITOR_FONT_MAX}
+              onClick={() => onEditorFontSize(editorFontSize + 1)}
+              title="增大字号"
+              aria-label="增大字号"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
         </div>
       </div>
     </aside>
