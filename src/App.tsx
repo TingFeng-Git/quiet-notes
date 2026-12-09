@@ -15,6 +15,7 @@ import {
   type NoteRecord,
 } from './lib/db'
 import { downloadText, extractAssets, formatTime, isComposing, shiftPath } from './lib/util'
+import { clampEditorFontSize, EDITOR_FONT_DEFAULT, EDITOR_FONT_KEY } from './lib/editorFontSize'
 import { applyAssetPlaceholders, mergeAfterSave, replacePairs } from './lib/syncMerge'
 import { useTheme } from './hooks/useTheme'
 import { useToast } from './hooks/useToast'
@@ -60,6 +61,20 @@ export default function App() {
   const { toast, notify, dismissToast } = useToast()
   const { theme, setTheme, mode, setMode } = useTheme()
   const [modes, setModes] = useState<FocusMode>({ focus: false, typewriter: false, paragraph: false })
+  const [editorFontSize, setEditorFontSize] = useState<number>(() => {
+    try {
+      return clampEditorFontSize(localStorage.getItem(EDITOR_FONT_KEY))
+    } catch {
+      return EDITOR_FONT_DEFAULT
+    }
+  })
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--editor-font-size', `${editorFontSize}px`)
+    try {
+      localStorage.setItem(EDITOR_FONT_KEY, String(editorFontSize))
+    } catch { /* storage disabled */ }
+  }, [editorFontSize])
 
   const notesRef = useRef(notes)
   const entriesRef = useRef(entries)
@@ -848,6 +863,10 @@ export default function App() {
 
   /* ---------- navigation helpers ---------- */
 
+  function toggleFocus() {
+    setModes((prev) => ({ ...prev, focus: !prev.focus }))
+  }
+
   function selectFolder(path: string) {
     setFolder(path)
     setSelectedPath(null)
@@ -906,6 +925,9 @@ export default function App() {
         onTheme={(t) => { setTheme(t); if (t === 'night') setMode('dark') }}
         onMode={setMode}
         onClose={() => setSidebarOpen(false)}
+        onToggleFocus={toggleFocus}
+        editorFontSize={editorFontSize}
+        onEditorFontSize={(size) => setEditorFontSize(clampEditorFontSize(size))}
       />
 
       <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开侧栏"><Menu size={20} /></button>
@@ -917,6 +939,7 @@ export default function App() {
           onRestore={(p) => void restoreNote(p)}
           onPurge={(p) => void purgeNote(p)}
           onBack={() => { setTrashOpen(false); setPane('list') }}
+          onExpand={modes.focus ? toggleFocus : undefined}
         />
       ) : (
         <>
@@ -960,7 +983,7 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <EmptyEditor />
+            <EmptyEditor onExpand={modes.focus ? toggleFocus : undefined} />
           ))}
         </>
       )}

@@ -24,6 +24,7 @@ import {
   Loader2,
   Minus,
   MoreHorizontal,
+  PanelLeftOpen,
   Pencil,
   Plus,
   Printer,
@@ -388,6 +389,11 @@ export function EditorPane(props: Props) {
     <section className={`editor-pane ${modes.focus ? 'focus-mode' : ''} ${modes.paragraph ? 'paragraph-focus' : ''}`} aria-label="编辑器">
       <header className="editor-head">
         <div className="editor-head-left">
+          {modes.focus && (
+            <button className="icon-btn editor-expand-btn" onClick={() => onToggleMode('focus')} title="展开侧栏" aria-label="展开侧栏">
+              <PanelLeftOpen size={19} />
+            </button>
+          )}
           <button className="icon-btn mobile-back" onClick={onBack} title="返回列表" aria-label="返回列表">
             <ArrowLeft size={19} />
           </button>

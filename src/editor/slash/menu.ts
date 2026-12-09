@@ -5,11 +5,10 @@ import type { Ctx } from '@milkdown/kit/ctx'
 import type { NodeType } from '@milkdown/kit/prose/model'
 import { TextSelection, type EditorState, type Selection } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
-import { setBlockType, wrapIn } from '@milkdown/kit/prose/commands'
+import { setBlockType, splitBlock, wrapIn } from '@milkdown/kit/prose/commands'
 import {
   addBlockTypeCommand,
   blockquoteSchema,
-  clearTextInCurrentBlockCommand,
   codeBlockSchema,
   headingSchema,
   insertHrCommand,
@@ -24,6 +23,7 @@ import { createTable } from '@milkdown/kit/preset/gfm'
 import { imageBlockSchema } from '@milkdown/kit/component/image-block'
 import { calloutSchema } from '../callout'
 import { filterItems, type SlashItem } from './items'
+import { findSlashTrigger } from './trigger'
 
 const GROUPS = [
   ['basic', '基础'],
@@ -53,6 +53,14 @@ function call(ctx: Ctx, command: { key: unknown }, payload?: unknown) {
   ctx.get(commandsCtx).call(command.key as never, payload as never)
 }
 
+/**
+ * Insert-type items place a new block at the cursor via
+ * `replaceSelectionWith`, which splits the current block around it.
+ * Transform-type items restyle the current block, so mid-line use first
+ * splits off a fresh block for them (see run()).
+ */
+const INSERT_ITEMS = new Set(['hr', 'image', 'table', 'math'])
+
 /** Every slash item keeps a working command; aliases are in items.ts. */
 const RUNNERS: Record<string, (ctx: Ctx) => void> = {
   text: (ctx) => setType(ctx, paragraphSchema.type(ctx)),
@@ -75,7 +83,23 @@ const RUNNERS: Record<string, (ctx: Ctx) => void> = {
     const view = ctx.get(editorViewCtx)
     const { from } = view.state.selection
     call(ctx, addBlockTypeCommand, { nodeType: createTable(ctx, 3, 3) })
-    call(ctx, selectTextNearPosCommand, { pos: from })
+    // The inserted table splits the current block at the cursor, so the
+    // old `from` can land in the preceding paragraph (mid-line use).
+    // Select the first cell of the table that was just inserted instead.
+    let cellPos = -1
+    view.state.doc.descendants((node, pos) => {
+      if (cellPos >= 0 || node.type.name !== 'table' || pos < from - 2) return true
+      node.descendants((child, relPos) => {
+        if (cellPos >= 0) return false
+        if (child.type.name === 'table_cell' || child.type.name === 'table_header') {
+          cellPos = pos + 1 + relPos + 1
+          return false
+        }
+        return true
+      })
+      return cellPos < 0
+    })
+    call(ctx, selectTextNearPosCommand, { pos: cellPos >= 0 ? cellPos : from })
   },
   math: (ctx) => call(ctx, addBlockTypeCommand, {
     nodeType: codeBlockSchema.type(ctx),
@@ -127,13 +151,21 @@ class QuietSlashView {
 
   private shouldShow(view: EditorView): boolean {
     const { selection } = view.state
-    if (isIn(selection, ['code_block', 'codeBlock', 'list_item', 'bullet_list', 'ordered_list', 'task_list'])) return false
-    const text = this.provider.getContent(view, (node) => ['paragraph', 'heading'].includes(node.type.name))
-    if (text == null || !text.startsWith('/')) return false
+    if (isIn(selection, ['code_block', 'codeBlock', 'list_item', 'bullet_list', 'ordered_list', 'task_list', 'table', 'table_row', 'table_cell', 'table_header'])) return false
     if (!(selection instanceof TextSelection)) return false
+    const text = this.provider.getContent(view, (node) => ['paragraph', 'heading'].includes(node.type.name))
+    if (text == null) return false
+    const trigger = findSlashTrigger(text)
+    if (!trigger) return false
     const { $head } = selection
-    if ($head.parentOffset !== $head.parent.content.size) return false
-    this.query = text.slice(1)
+    // Mid-line use splits the current block, which is only well-defined at
+    // the top level; nested blocks (quote/callout) keep line-start-only.
+    if ($head.depth !== 1) {
+      const slashOffset = $head.parentOffset - trigger.query.length - 1
+      const prefix = $head.parent.textBetween(0, slashOffset, undefined, '\uFFFC')
+      if (prefix.trim() !== '') return false
+    }
+    this.query = trigger.query
     this.active = 0
     this.filtered = filterItems(this.query)
     this.render()
@@ -203,7 +235,40 @@ class QuietSlashView {
     this.running = true
     try {
       this.provider.hide()
-      this.ctx.get(commandsCtx).call(clearTextInCurrentBlockCommand.key)
+      const view = this.view
+      const { selection } = view.state
+      if (!(selection instanceof TextSelection) || !selection.empty) return
+      const { $head } = selection
+      const textBefore = $head.parent.textBetween(0, $head.parentOffset, undefined, '\uFFFC')
+      const trigger = findSlashTrigger(textBefore)
+      if (!trigger) return
+
+      // Delete only the trigger range (plus separating spaces). The text
+      // before the slash is never removed with it.
+      const slashPos = $head.pos - trigger.query.length - 1
+      const prefix = textBefore.slice(0, trigger.slashIndex)
+      const prefixEmpty = prefix.trim() === ''
+      let deleteFrom: number
+      if (prefixEmpty) {
+        deleteFrom = $head.pos - $head.parentOffset
+      } else {
+        if ($head.depth !== 1) return
+        let end = trigger.slashIndex
+        while (end > 0 && /\s/.test(textBefore[end - 1])) end--
+        deleteFrom = slashPos - (trigger.slashIndex - end)
+      }
+      const deleteTr = view.state.tr.delete(deleteFrom, $head.pos)
+      deleteTr.setSelection(TextSelection.create(deleteTr.doc, deleteFrom))
+      view.dispatch(deleteTr)
+
+      if (!prefixEmpty && !INSERT_ITEMS.has(item.id)) {
+        // Transform-type items restyle the current block; split at the
+        // deletion point so they restyle the following block instead of
+        // converting the preserved prefix. Any text that was after the
+        // cursor becomes that following block's content.
+        splitBlock(view.state, view.dispatch, view)
+      }
+
       RUNNERS[item.id]?.(this.ctx)
       this.view.focus()
     } finally {

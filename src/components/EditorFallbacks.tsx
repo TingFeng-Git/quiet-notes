@@ -1,8 +1,19 @@
+import { PanelLeftOpen } from 'lucide-react'
+
 /** Lightweight states shown before the lazy editor chunk is loaded. */
 
-export function EmptyEditor() {
+export function EmptyEditor({ onExpand }: { onExpand?: () => void } = {}) {
   return (
     <section className="editor-pane empty-editor">
+      {onExpand && (
+        <header className="editor-head">
+          <div className="editor-head-left">
+            <button className="icon-btn editor-expand-btn" onClick={onExpand} title="展开侧栏" aria-label="展开侧栏">
+              <PanelLeftOpen size={19} />
+            </button>
+          </div>
+        </header>
+      )}
       <div className="editor-empty-art">
         <svg viewBox="0 0 160 120" aria-hidden="true">
           <rect x="18" y="16" width="100" height="88" rx="10" fill="currentColor" opacity=".05" />

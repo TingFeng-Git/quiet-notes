@@ -7,7 +7,9 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Minus,
   Moon,
+  PanelLeftClose,
   Plus,
   Search,
   Sun,
@@ -15,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { buildTree, type TreeNode } from '@shared/paths'
+import { EDITOR_FONT_DEFAULT, EDITOR_FONT_MAX, EDITOR_FONT_MIN } from '../lib/editorFontSize'
 import type { Entry } from '@shared/types'
 import type { ThemeName, ThemeMode } from '../types'
 
@@ -38,6 +41,10 @@ interface Props {
   onTheme(theme: ThemeName): void
   onMode(mode: ThemeMode): void
   onClose(): void
+  /** Desktop only: collapse both side columns (same state as focus mode). */
+  onToggleFocus(): void
+  editorFontSize: number
+  onEditorFontSize(size: number): void
 }
 
 /** A folder is only visible when every ancestor is expanded. */
@@ -169,7 +176,7 @@ function FolderBranch({
 export function Sidebar(props: Props) {
   const {
     entries, folder, selectedPath, trashOpen, theme, mode, dirtyCount, pendingCount,
-    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose,
+    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose, onToggleFocus, editorFontSize, onEditorFontSize,
   } = props
   const tree = useMemo(() => buildTree(entries), [entries])
   const virtualRoot = tree.find((node) => node.path === '')
@@ -196,6 +203,9 @@ export function Sidebar(props: Props) {
         <button className="brand" onClick={() => onSelectFolder('')} title="回到全部笔记">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
           <span>quiet<span className="brand-dot">.</span></span>
+        </button>
+        <button className="icon-btn sidebar-collapse" onClick={onToggleFocus} title="折叠侧栏" aria-label="折叠侧栏">
+          <PanelLeftClose size={19} />
         </button>
         <button className="icon-btn sidebar-close" onClick={onClose} title="收起侧栏" aria-label="收起侧栏">
           <X size={19} />
@@ -284,6 +294,37 @@ export function Sidebar(props: Props) {
           >
             {mode === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
+        </div>
+        <div className="font-size-row">
+          <span className="font-size-label">正文字号</span>
+          <div className="font-size-stepper">
+            <button
+              className="icon-btn font-size-btn"
+              disabled={editorFontSize <= EDITOR_FONT_MIN}
+              onClick={() => onEditorFontSize(editorFontSize - 1)}
+              title="减小字号"
+              aria-label="减小字号"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              className="font-size-value"
+              onClick={() => onEditorFontSize(EDITOR_FONT_DEFAULT)}
+              title="重置字号"
+              aria-label="重置字号"
+            >
+              {editorFontSize}px
+            </button>
+            <button
+              className="icon-btn font-size-btn"
+              disabled={editorFontSize >= EDITOR_FONT_MAX}
+              onClick={() => onEditorFontSize(editorFontSize + 1)}
+              title="增大字号"
+              aria-label="增大字号"
+            >
+              <Plus size={14} />
+            </button>
+          </div>
         </div>
       </div>
     </aside>

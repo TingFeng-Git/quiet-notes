@@ -1,4 +1,4 @@
-import { ArrowLeft, FileText, RotateCcw, Trash2 } from 'lucide-react'
+import { ArrowLeft, FileText, PanelLeftOpen, RotateCcw, Trash2 } from 'lucide-react'
 import type { Entry } from '@shared/types'
 import { formatTime } from '../lib/util'
 
@@ -8,9 +8,11 @@ interface Props {
   onRestore(path: string): void
   onPurge(path: string): void
   onBack(): void
+  /** Present while the side columns are collapsed so they can be restored from here too. */
+  onExpand?(): void
 }
 
-export function TrashView({ entries, origins, onRestore, onPurge, onBack }: Props) {
+export function TrashView({ entries, origins, onRestore, onPurge, onBack, onExpand }: Props) {
   const items = entries.filter((e) => e.kind === 'note' && e.path.startsWith('.trash/'))
 
   function cleanName(path: string): string {
@@ -27,6 +29,9 @@ export function TrashView({ entries, origins, onRestore, onPurge, onBack }: Prop
     <section className="trash-view" aria-label="回收站">
       <header className="list-head">
         <div className="list-title-row">
+          {onExpand && (
+            <button className="icon-btn editor-expand-btn" onClick={onExpand} title="展开侧栏" aria-label="展开侧栏"><PanelLeftOpen size={18} /></button>
+          )}
           <button className="icon-btn" onClick={onBack} title="返回" aria-label="返回"><ArrowLeft size={18} /></button>
           <div className="list-title-wrap"><h2>回收站</h2></div>
         </div>
