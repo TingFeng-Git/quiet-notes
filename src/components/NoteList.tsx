@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
 import { ArrowLeft, ChevronRight, FileText, FolderPlus, Plus, SortAsc, SortDesc } from 'lucide-react'
-import { parentPath, titleFromPath } from '@shared/paths'
 import type { Entry } from '@shared/types'
 import type { NoteRecord } from '../lib/db'
-import { excerpt, formatTime } from '../lib/util'
+import { buildNoteListItems } from '../lib/noteListItems'
+import { formatTime } from '../lib/util'
 
 interface Props {
   entries: Entry[]
@@ -18,15 +18,6 @@ interface Props {
   onCreateNote(): void
   onCreateFolder(): void
   onBack(): void
-}
-
-interface Item {
-  path: string
-  title: string
-  mtime: number
-  summary: string
-  dirty: boolean
-  pending: boolean
 }
 
 function EmptyState({ onCreateNote, onCreateFolder }: { onCreateNote(): void; onCreateFolder(): void }) {
@@ -56,38 +47,10 @@ function EmptyState({ onCreateNote, onCreateFolder }: { onCreateNote(): void; on
 export function NoteList(props: Props) {
   const { entries, notes, folder, selectedPath, sort, loading, onSort, onOpenNote, onOpenFolder, onCreateNote, onCreateFolder, onBack } = props
 
-  const items = useMemo<Item[]>(() => {
-    // Folders live in the sidebar tree; this list is notes only.
-    const visible = entries.filter((e) => e.kind === 'note' && !e.path.startsWith('.') && parentPath(e.path) === folder)
-    const map = new Map<string, Item>()
-    const noteByPath = new Map(notes.map((n) => [n.path, n]))
-
-    for (const e of visible) {
-      const local = noteByPath.get(e.path)
-      map.set(e.path, {
-        path: e.path, title: titleFromPath(e.path), mtime: e.mtime,
-        summary: excerpt(local?.content || '', 110, titleFromPath(e.path)),
-        dirty: !!local?.dirty, pending: !!local?.pending,
-      })
-    }
-    // Notes created locally but not synced yet still appear in their folder.
-    for (const n of notes) {
-      if (n.path.startsWith('.') || parentPath(n.path) !== folder) continue
-      const entry = entries.find((e) => e.path === n.path)
-      if (entry) continue
-      map.set(n.path, {
-        path: n.path, title: titleFromPath(n.path), mtime: n.mtime,
-        summary: excerpt(n.content, 110, titleFromPath(n.path)), dirty: !!n.dirty, pending: !!n.pending,
-      })
-    }
-
-    const list = [...map.values()]
-    list.sort((a, b) => {
-      if (sort === 'name') return a.title.localeCompare(b.title, 'zh-CN')
-      return b.mtime - a.mtime
-    })
-    return list
-  }, [entries, notes, folder, sort])
+  const items = useMemo(
+    () => buildNoteListItems(entries, notes, folder, sort),
+    [entries, notes, folder, sort],
+  )
 
   const title = folder ? folder.split('/').pop() : '全部笔记'
   const segments = folder ? folder.split('/') : []
@@ -151,6 +114,11 @@ export function NoteList(props: Props) {
                   <span className="card-summary">{item.summary}</span>
                 </span>
                 <span className="card-foot">
+                  {!folder && (
+                    <span className="card-folder" title={item.folder || '根目录'}>
+                      {item.folder || '根目录'}
+                    </span>
+                  )}
                   {(item.dirty || item.pending) && <span className={`card-dot ${item.pending ? 'pending' : ''}`} />}
                   {formatTime(item.mtime)}
                 </span>
