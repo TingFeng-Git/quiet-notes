@@ -262,18 +262,11 @@ class QuietSlashView {
       view.dispatch(deleteTr)
 
       if (!prefixEmpty && !INSERT_ITEMS.has(item.id)) {
-        // Transform-type items restyle the current block; give them a fresh
-        // block after the preserved prefix instead of converting it.
-        const $pos = view.state.doc.resolve(deleteFrom)
-        if ($pos.parentOffset === $pos.parent.content.size) {
-          splitBlock(view.state, view.dispatch, view)
-        } else {
-          const insertPos = $pos.after(1)
-          const tr = view.state.tr
-            .insert(insertPos, paragraphSchema.type(this.ctx).create())
-          tr.setSelection(TextSelection.create(tr.doc, insertPos + 1))
-          view.dispatch(tr)
-        }
+        // Transform-type items restyle the current block; split at the
+        // deletion point so they restyle the following block instead of
+        // converting the preserved prefix. Any text that was after the
+        // cursor becomes that following block's content.
+        splitBlock(view.state, view.dispatch, view)
       }
 
       RUNNERS[item.id]?.(this.ctx)

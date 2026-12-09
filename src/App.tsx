@@ -848,6 +848,10 @@ export default function App() {
 
   /* ---------- navigation helpers ---------- */
 
+  function toggleFocus() {
+    setModes((prev) => ({ ...prev, focus: !prev.focus }))
+  }
+
   function selectFolder(path: string) {
     setFolder(path)
     setSelectedPath(null)
@@ -906,7 +910,7 @@ export default function App() {
         onTheme={(t) => { setTheme(t); if (t === 'night') setMode('dark') }}
         onMode={setMode}
         onClose={() => setSidebarOpen(false)}
-        onToggleFocus={() => setModes((prev) => ({ ...prev, focus: !prev.focus }))}
+        onToggleFocus={toggleFocus}
       />
 
       <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开侧栏"><Menu size={20} /></button>
@@ -918,6 +922,7 @@ export default function App() {
           onRestore={(p) => void restoreNote(p)}
           onPurge={(p) => void purgeNote(p)}
           onBack={() => { setTrashOpen(false); setPane('list') }}
+          onExpand={modes.focus ? toggleFocus : undefined}
         />
       ) : (
         <>
@@ -961,7 +966,7 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <EmptyEditor />
+            <EmptyEditor onExpand={modes.focus ? toggleFocus : undefined} />
           ))}
         </>
       )}
