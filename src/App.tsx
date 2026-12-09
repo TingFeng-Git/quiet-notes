@@ -906,6 +906,7 @@ export default function App() {
         onTheme={(t) => { setTheme(t); if (t === 'night') setMode('dark') }}
         onMode={setMode}
         onClose={() => setSidebarOpen(false)}
+        onToggleFocus={() => setModes((prev) => ({ ...prev, focus: !prev.focus }))}
       />
 
       <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)} aria-label="打开侧栏"><Menu size={20} /></button>

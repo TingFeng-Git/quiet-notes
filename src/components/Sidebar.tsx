@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderPlus,
   Moon,
+  PanelLeftClose,
   Plus,
   Search,
   Sun,
@@ -38,6 +39,8 @@ interface Props {
   onTheme(theme: ThemeName): void
   onMode(mode: ThemeMode): void
   onClose(): void
+  /** Desktop only: collapse both side columns (same state as focus mode). */
+  onToggleFocus(): void
 }
 
 /** A folder is only visible when every ancestor is expanded. */
@@ -169,7 +172,7 @@ function FolderBranch({
 export function Sidebar(props: Props) {
   const {
     entries, folder, selectedPath, trashOpen, theme, mode, dirtyCount, pendingCount,
-    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose,
+    onSelectFolder, onSelectNote, onDeleteNote, onDeleteFolder, onCreate, onSearch, onTrash, onExportAll, onTheme, onMode, onClose, onToggleFocus,
   } = props
   const tree = useMemo(() => buildTree(entries), [entries])
   const virtualRoot = tree.find((node) => node.path === '')
@@ -196,6 +199,9 @@ export function Sidebar(props: Props) {
         <button className="brand" onClick={() => onSelectFolder('')} title="回到全部笔记">
           <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
           <span>quiet<span className="brand-dot">.</span></span>
+        </button>
+        <button className="icon-btn sidebar-collapse" onClick={onToggleFocus} title="折叠侧栏" aria-label="折叠侧栏">
+          <PanelLeftClose size={19} />
         </button>
         <button className="icon-btn sidebar-close" onClick={onClose} title="收起侧栏" aria-label="收起侧栏">
           <X size={19} />
