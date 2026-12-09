@@ -720,6 +720,11 @@ kbd {
 .milkdown a { color: var(--accent); }
 .milkdown code { color: var(--accent); }
 .milkdown ::selection { background: var(--accent-soft); }
+/* Crepe's virtual cursor inherits --crepe-color-outline, which we map to the
+   faint border color. Use the text color so the caret stays visible on paper. */
+.paper-sheet .milkdown .ProseMirror-focused {
+  --prosemirror-virtual-cursor-color: var(--text);
+}
 [data-mode='dark'] .milkdown {
   --crepe-color-background: var(--surface);
   --crepe-color-on-background: var(--text);
